@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/WinUtilSwitchboard/WinUtilSwitchboard.csproj" />
+  <Project Path="tests/WinUtilSwitchboard.Tests/WinUtilSwitchboard.Tests.csproj" />
+</Solution>
