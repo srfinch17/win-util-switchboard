@@ -12,8 +12,10 @@ dotnet build $project -c Release --nologo -v q
 if ($LASTEXITCODE -ne 0) { throw "Build failed. Nothing was changed." }
 
 # Stop a running copy from this install folder, and wait until it has let go of its files.
+# Asked politely first (version 0.2 and later), so a recording in progress is finished properly and the tray icon goes.
 $running = @(Get-Process $name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
-$running | Stop-Process
+if ($running) { & $exe --quit | Out-Null; $running | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }
+$running | Where-Object { -not $_.HasExited } | Stop-Process
 $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
 
 dotnet publish $project -c Release -o $dest --nologo -v q

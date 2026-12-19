@@ -12,21 +12,44 @@ static class Program
           --disconnect <from> <to>      pull a cable
           --apps                        list the apps that can be added, the ones making sound first
           --add-app <process name>      add an app as a source (the name without .exe)
-          --run <seconds>               run the saved board with no window, then print how loud each box got (0 to 1)
-        The switches change the saved board. Close the window first, or it will not see the change.
+          --add-pedal <kind>            add one more pedal: volume, pitch, robot, echo, fuzz, wobble or phone
+          --remove <box>                take an added app or a pedal off the board
+          --mute <box>, --unmute <box>  flip the switch on a box (a pedal that is off passes sound straight through)
+          --quit                        close the running switchboard, tray icon included
+          --demo                        a window of made-up devices, to look at the themes
+          --run <seconds> [--play <n>]  run the saved board with no window (and press sound button n), then print how loud each box got (0 to 1)
+        The switches change the saved board. An open window notices within a second or two.
         When run from PowerShell, add "| Out-String" to see the output.
         """;
+
+    static readonly string SignalName = "win-util-switchboard " + Board.DefaultDir.Replace('\\', '/');
 
     [STAThread]
     static int Main(string[] args)
     {
         if (args.Length == 0)
         {
+            // One window per board: a second start only brings the first one back from the tray.
+            using var mutex = new Mutex(true, SignalName, out bool first);
+            using var wake = new EventWaitHandle(false, EventResetMode.AutoReset, SignalName + " show");
+            using var quit = new EventWaitHandle(false, EventResetMode.AutoReset, SignalName + " quit");
+            if (!first) { wake.Set(); return 0; }
             ApplicationConfiguration.Initialize();
-            Application.Run(new MainForm());
+            Application.Run(new MainForm(wake: wake, quit: quit));
             return 0;
         }
-        try { return Cli(args); }
+        if (args[0] == "--demo")
+        {
+            ApplicationConfiguration.Initialize();
+            Application.Run(new MainForm(Demo.Make(), demo: true));
+            return 0;
+        }
+        try
+        {
+            int code = Cli(args);
+            if (Board.SaveError != null) { Console.WriteLine(Board.SaveError); return 1; }
+            return code;
+        }
         catch (Exception e) { Console.WriteLine("Error: " + e.Message); return 1; }
     }
 
@@ -41,8 +64,8 @@ static class Program
             case "--status":
             {
                 using var b = new Board(Board.DefaultDir, live: false);
-                foreach (var n in b.Engine.Nodes) Console.WriteLine($"{Kind(n),-7} {n.Title}   [{n.Id}]");
-                foreach (var c in b.Engine.Cables) Console.WriteLine($"cable   {c.From.Title}  ->  {c.To.Title}");
+                foreach (var n in b.Engine.Nodes) Console.WriteLine($"{Kind(n),-7} {Board.Name(n)}{(n.Muted ? "   (off)" : "")}   [{n.Id}]");
+                foreach (var c in b.Engine.Cables) Console.WriteLine($"cable   {Board.Name(c.From)}  ->  {Board.Name(c.To)}");
                 return 0;
             }
 
@@ -52,7 +75,12 @@ static class Program
                 Node? from = b.Find(a[1]), to = b.Find(a[2]);
                 if (from == null || to == null)
                 {
-                    Console.WriteLine($"No single box matches \"{(from == null ? a[1] : a[2])}\". Run --status for the names.");
+                    Console.WriteLine($"\"{(from == null ? a[1] : a[2])}\" matches no box, or more than one. Run --status and use a longer piece of the name, or the id.");
+                    return 1;
+                }
+                if (to == b.Recorder)
+                {
+                    Console.WriteLine("The recorder is plugged in from the window. Its cable is never saved, so a recording cannot start by itself.");
                     return 1;
                 }
                 if (a[0] == "--connect")
@@ -65,7 +93,15 @@ static class Program
                     if (c == null) { Console.WriteLine("There is no such cable."); return 1; }
                     b.Disconnect(c);
                 }
-                Console.WriteLine($"{a[0][2..]}: {from.Title}  ->  {to.Title}");
+                Console.WriteLine($"{a[0][2..]}: {Board.Name(from)}  ->  {Board.Name(to)}");
+                return 0;
+            }
+
+            case "--quit":
+            {
+                bool running = EventWaitHandle.TryOpenExisting(SignalName + " quit", out var quit);
+                quit?.Set();
+                Console.WriteLine(running ? "Asked the switchboard to close." : "The switchboard is not running.");
                 return 0;
             }
 
@@ -76,16 +112,46 @@ static class Program
             case "--add-app" when a.Length == 2:
             {
                 using var b = new Board(Board.DefaultDir, live: false);
-                Console.WriteLine(b.AddApp(a[1]) == null ? "Already on the board." : $"Added app: {a[1]}");
+                var n = b.AddApp(a[1]);
+                Console.WriteLine(n == null ? "Not added: it is already on the board, or the name is empty." : $"Added app: {n.Title}");
+                return n == null ? 1 : 0;
+            }
+
+            case "--add-pedal" when a.Length == 2:
+            {
+                using var b = new Board(Board.DefaultDir, live: false);
+                var n = b.AddPedal(a[1].ToLowerInvariant());
+                Console.WriteLine(n == null ? "No such pedal. The kinds are: " + string.Join(", ", Board.PedalKinds.Select(k => k.Kind)) + "." : $"Added pedal: {n.Title}   [{n.Id}]");
+                return n == null ? 1 : 0;
+            }
+
+            case "--remove" or "--mute" or "--unmute" when a.Length == 2:
+            {
+                using var b = new Board(Board.DefaultDir, live: false);
+                if (b.Find(a[1]) is not { } n) { Console.WriteLine($"\"{a[1]}\" matches no box, or more than one. Run --status and use a longer piece of the name, or the id."); return 1; }
+                if (a[0] != "--remove") b.SetMuted(n, a[0] == "--mute");
+                else if (Board.CanRemove(n)) b.Remove(n);
+                else { Console.WriteLine("Only an added app or a pedal can be removed."); return 1; }
+                Console.WriteLine($"{a[0][2..]}: {Board.Name(n)}");
                 return 0;
             }
 
-            case "--run" when a.Length == 2 && double.TryParse(a[1], out double seconds):
+            case "--run" when (a.Length == 2 || a.Length == 4 && a[2] == "--play" && int.TryParse(a[3], out _))
+                              && double.TryParse(a[1], out double seconds) && seconds is > 0 and <= 3600:
             {
+                if (Mutex.TryOpenExisting(SignalName, out var open))
+                {
+                    open.Dispose();
+                    Console.WriteLine("The switchboard is open, so --run would play everything twice. Close it first (--quit).");
+                    return 1;
+                }
+                int play = a.Length == 4 ? int.Parse(a[3]) : 0;
                 using var b = new Board(Board.DefaultDir, live: true);
+                if (a.Length == 4 && (play < 1 || play > b.Sounds.Length)) Console.WriteLine($"There is no sound button {play}.");
+                b.Play(play - 1);
                 Thread.Sleep(TimeSpan.FromSeconds(seconds));
                 foreach (var n in b.Engine.Nodes)
-                    Console.WriteLine($"peak {n.MaxPeak:0.000}  average {Math.Sqrt(n.SumSquares / Math.Max(1, n.Samples)):0.000}  {n.Title}{(n.Error == null ? "" : "   ERROR: " + n.Error)}");
+                    Console.WriteLine($"peak {n.MaxPeak:0.000}  average {Math.Sqrt(n.SumSquares / Math.Max(1, n.Samples)):0.000}  {Board.Name(n)}{(n is DeviceSink { Cushion: { HighMs: > 0 } c } ? $"   (cushion {c.LowMs:0} to {c.HighMs:0} ms, ran dry {c.RanDry - 1} times)" : "")}{(n is BufferedSource { RanDry: var dry, Backlogs: var late } && n.Samples > 0 && n.MaxPeak > 0 ? $"   (ran dry {dry} times, fell behind {late} times)" : "")}{(n.Error == null ? "" : "   ERROR: " + n.Error)}");
                 return 0;
             }
 

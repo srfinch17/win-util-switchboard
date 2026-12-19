@@ -128,6 +128,41 @@ public class EngineTests
     }
 
     [TestMethod]
+    public void A_device_name_from_Windows_splits_into_a_title_and_a_small_line()
+    {
+        Assert.AreEqual(("Headphones", "2- Some Headset"), Audio.Split("Headphones (2- Some Headset)"));
+        Assert.AreEqual(("Realtek Digital Output", "Realtek(R) Audio"), Audio.Split("Realtek Digital Output (Realtek(R) Audio)"));
+        Assert.AreEqual(("Line In", ""), Audio.Split("Line In"));
+    }
+
+    [TestMethod]
+    public void A_hand_damaged_board_file_still_opens_and_odd_names_are_refused()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "switchboard-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "board.json"), """{"Apps":null,"Pedals":[null,"pedal:wah","pedal:echo"],"Cables":[null,["tone"]],"Knobs":null,"Muted":null}""");
+            using (var b = new Board(dir, live: false, []))
+            {
+                Assert.IsNotNull(b.Find("Echo"));
+                Assert.IsNull(b.Find("Volume"), "only the pedals the file names");
+                Assert.IsNull(b.AddPedal("volume:2:3"));
+                Assert.IsNull(b.AddPedal("kazoo"));
+                Assert.IsNotNull(b.AddApp("Game.exe"));
+                Assert.IsNull(b.AddApp("game"), "the same app in other letters");
+                Assert.IsNull(b.AddApp(""));
+                Assert.IsNotNull(b.Find("app:Game"));
+                Assert.IsFalse(b.MicsMuted, "no microphones is not 'muted'");
+            }
+            File.WriteAllText(Path.Combine(dir, "board.json"), "{ this is not a board");
+            using (var b = new Board(dir, live: false, [])) Assert.IsNotNull(b.Find("Volume"));
+            Assert.AreEqual("{ this is not a board", File.ReadAllText(Path.Combine(dir, "board.json.unreadable")));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [TestMethod]
     public void Soundboard_plays_a_sound_once_and_two_presses_overlap()
     {
         var sb = new Soundboard(); var output = new float[Engine.BlockSamples];
@@ -162,7 +197,7 @@ public class EngineTests
             {
                 Assert.AreEqual(2, b.Engine.Cables.Length);
                 Assert.AreEqual(0.9f, b.Find("Echo")!.Value);
-                b.RemoveApp(b.Find("app:some-game")!);
+                b.Remove(b.Find("app:some-game")!);
                 Assert.AreEqual(1, b.Engine.Cables.Length);
             }
             using (var b = new Board(dir, live: false))

@@ -1,0 +1,645 @@
+using System.Diagnostics;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+
+namespace WinUtilSwitchboard;
+
+/// <summary>
+/// How the board looks and moves. The rule for every moving thing here: it shows real sound. A cable's glow is the
+/// loudness that left its source a moment ago, travelling to the other end; a box's little screen is the wave inside it.
+/// </summary>
+sealed partial class MainForm
+{
+    const int FlowSteps = 24;   // pieces a cable is drawn in; sound takes this many pictures (0.8 s) to cross one
+
+    record struct Spark(PointF At, PointF Speed, float Life, Color Color);
+
+    List<Theme> themes = [];
+    Theme theme = Themes.BuiltIn[0];
+    Bitmap? tileImage, backdrop;
+    Theme? backdropOf;
+    TextureBrush? tile;
+    Font face = SystemFonts.DefaultFont, titleFace = SystemFonts.DefaultFont, headFace = SystemFonts.DefaultFont, iconFace = SystemFonts.DefaultFont;
+    readonly Dictionary<Cable, float[]> flow = [];
+    readonly Dictionary<Node, Sig> sigs = [];
+    readonly List<Spark> sparks = [];
+    readonly Random rnd = new(1);
+    int frame;
+    Point knobFrom;
+    float knobValue;
+    bool lightBoard;   // the theme's background is pale, so "lit" means saturated instead of whitened
+
+    static string ThemeFile => Path.Combine(Board.DefaultDir, "theme.txt");
+    static string NotesFile => Path.Combine(Board.DefaultDir, "ui-notes.txt");
+    internal Theme Theme => theme;
+
+    // ---- themes ----
+
+    void LoadThemes()
+    {
+        bool real = !headless || demo;   // a test uses the ten built in, and leaves the saved choice alone
+        themes = real ? Themes.Load(Board.DefaultDir) : [.. Themes.BuiltIn];
+        string? saved = null;
+        if (real) try { saved = File.ReadAllText(ThemeFile).Trim(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        SetTheme(themes.FirstOrDefault(t => t.Name.Equals(saved, StringComparison.OrdinalIgnoreCase)) ?? themes[0], save: false);
+    }
+
+    // Fonts are kept for the life of the window and never disposed: a button keeps its old font when the new one
+    // is equal to it, so disposing "the old one" on a theme change breaks every button.
+    readonly Dictionary<(string, float, FontStyle), Font> faces = [];
+    Font Face(string name, float size, FontStyle style = FontStyle.Regular) =>
+        faces.TryGetValue((name, size, style), out var f) ? f : faces[(name, size, style)] = new Font(name, size, style);
+
+    internal void SetTheme(Theme t, bool save = true)
+    {
+        theme = t;
+        lightBoard = Themes.Luminance(t.Back) > 0.3;
+        tile?.Dispose(); tileImage?.Dispose();
+        tileImage = Themes.Tile(t);
+        tile = tileImage == null ? null : new TextureBrush(tileImage, WrapMode.Tile);
+        face = Face(t.Font, 9f);
+        titleFace = Face(t.Font, 9.5f, FontStyle.Bold);
+        headFace = Face(t.HeadFont, t.HeadFont == t.Font ? 9f : 11f, FontStyle.Bold);
+        iconFace = Face("Segoe MDL2 Assets", 11f);
+        canvas.BackColor = t.Back;
+        bar.BackColor = pads.BackColor = t.Bar;
+        hint.ForeColor = t.BarText;
+        Skin.Theme = t;
+        themeButton.Text = t.Name;
+        bar.HeadFont = headFace;
+        // room on the left of the top strip for the nameplate, which is as wide as the theme's heading face makes it
+        using (var big = new Font(headFace.FontFamily, headFace.Size * 1.25f, FontStyle.Bold))
+            bar.Padding = new Padding(Px(22 + 22 + 12) + TextRenderer.MeasureText(t.Caps ? "SWITCHBOARD" : "Switchboard", big).Width, 0, 0, 0);
+        StyleButtons();
+        if (save && (!headless || demo)) try { File.WriteAllText(ThemeFile, t.Name); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        canvas.Invalidate();
+    }
+
+    void StyleButtons()
+    {
+        hint.Font = face;
+        hint.ForeColor = Themes.Contrast(theme.Warn, theme.Bar) >= 3 ? theme.Warn : theme.BarText;
+        bar.Font = pads.Font = face;
+        foreach (var b in bar.Controls.OfType<Button>().Concat(pads.Controls.OfType<Button>())) { b.Font = face; b.Invalidate(); }
+        bar.PerformLayout(); pads.PerformLayout();
+        bar.Invalidate(); pads.Invalidate();
+    }
+
+    void ShowThemeMenu(Button anchor)
+    {
+        var menu = new ContextMenuStrip { ShowItemToolTips = true };
+        foreach (var t in themes)
+            menu.Items.Add(new ToolStripMenuItem(t.Name, null, (_, _) => SetTheme(t)) { Checked = t == theme, ToolTipText = t.About });
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Next theme   (F6)", null, (_, _) => StepTheme(1));
+        menu.Items.Add("Save a copy of this theme to edit", null, (_, _) =>
+        {
+            string path = Themes.SaveCopy(Board.DefaultDir, theme);
+            LoadThemes();
+            SetTheme(themes.FirstOrDefault(t => t.Name == Path.GetFileNameWithoutExtension(path)) ?? theme);
+            Process.Start("explorer.exe", $"/select,\"{path}\"");
+        });
+        menu.Items.Add("Read the themes folder again", null, (_, _) => { string now = theme.Name; LoadThemes(); SetTheme(themes.FirstOrDefault(t => t.Name == now) ?? themes[0]); });
+        menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
+        menu.Show(anchor, new Point(0, anchor.Height));
+    }
+
+    void StepTheme(int by) => SetTheme(themes[((themes.IndexOf(theme) + by) % themes.Count + themes.Count) % themes.Count]);
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.F6) { StepTheme(1); return true; }
+        if (keyData == (Keys.F6 | Keys.Shift)) { StepTheme(-1); return true; }
+        if (keyData == Keys.F2) { TakeNote(); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    /// <summary>F2: one line about what is on screen, saved with the theme and window size it was said about.</summary>
+    void TakeNote()
+    {
+        using var ask = new Form { Text = $"Note about \"{theme.Name}\"", ClientSize = new Size(Px(520), Px(120)), FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false };
+        var box = new TextBox { Multiline = true, Dock = DockStyle.Fill };
+        var ok = new Button { Text = "Save note", Dock = DockStyle.Bottom, Height = Px(32), DialogResult = DialogResult.OK };
+        ask.Controls.Add(box); ask.Controls.Add(ok);
+        ask.AcceptButton = ok;
+        if (ask.ShowDialog(this) != DialogResult.OK || box.Text.Trim().Length == 0) return;
+        try { File.AppendAllText(NotesFile, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} | theme={theme.Name} | window={Width}x{Height} | {box.Text.Trim().ReplaceLineEndings(" ")}{Environment.NewLine}"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    // ---- layout ----
+
+    static int Column(Node n) => !n.HasIn ? 0 : !n.HasOut ? 2 : 1;
+
+    void LayoutNodes()
+    {
+        rects.Clear();
+        int w = Px(250), gap = Px(16), top = Px(40);   // the gap is wide enough for a cable to pass between two boxes
+        int[] x = [Px(22), (canvas.Width - w) / 2, canvas.Width - w - Px(22)];
+        int[] y = [top, top, top];
+        foreach (var n in board.Engine.Nodes)
+        {
+            int c = Column(n), h = Px(n.KnobText != null ? 70 : 62);
+            rects[n] = new Rectangle(x[c], y[c], w, h);
+            y[c] += h + gap;
+        }
+    }
+
+    internal Rectangle RectOf(Node n) { LayoutNodes(); return rects[n]; }
+    internal static Point OutJack(Rectangle r) => new(r.Right, r.Top + r.Height / 2);
+    internal static Point InJack(Rectangle r) => new(r.Left, r.Top + r.Height / 2);
+    internal Rectangle Switch(Rectangle r) => new(r.Right - Px(30), r.Top + Px(9), Px(13), Px(13));
+    internal Rectangle KnobRect(Rectangle r) => new(r.Left + Px(11), r.Top + Px(8), Px(38), Px(38));
+    Rectangle Screen(Rectangle r) => new(r.Left + Px(56), r.Bottom - Px(19), r.Width - Px(56) - Px(38), Px(12));
+    bool Near(Point a, Point b) => Math.Abs(a.X - b.X) < Px(16) && Math.Abs(a.Y - b.Y) < Px(16);
+    Node? DropTarget(Point p) => dragFrom == null ? null
+        : rects.FirstOrDefault(r => board.Engine.CanConnect(dragFrom, r.Key) && Rectangle.Inflate(r.Value, Px(16), 0).Contains(p)).Key;
+
+    // ---- what is flowing where ----
+
+    static Sig Origin(Node n) =>
+        n.HasIn ? Sig.None
+        : n.Id.StartsWith("mic:") ? Sig.Voice
+        : n.Id == "soundboard" ? Sig.Sounds
+        : n.Id == "tone" ? Sig.Tone
+        : Sig.Apps;
+
+    /// <summary>Each box's kinds of sound: a source is its own kind, everything else is whatever its cables bring.</summary>
+    void FindSignals()
+    {
+        var nodes = board.Engine.Nodes; var cables = board.Engine.Cables;
+        sigs.Clear();
+        foreach (var n in nodes) sigs[n] = n.Muted ? Sig.None : Origin(n);   // a muted source sends nothing, so nothing after it takes its colour
+        for (int pass = 0; pass < nodes.Length; pass++)   // enough passes for the longest chain
+        {
+            bool changed = false;
+            foreach (var c in cables)
+                if (sigs.TryGetValue(c.From, out var from) && sigs.TryGetValue(c.To, out var to) && (to | from) != to) { sigs[c.To] = to | from; changed = true; }
+            if (!changed) break;
+        }
+    }
+
+    /// <summary>A sound colour as shown on a box's dark screen: lightened when it would not stand out there.</summary>
+    Color OnScreen(Color c) => Themes.Contrast(c, theme.Well) >= 3 ? c : Themes.Blend(c, Color.White, 0.55f);
+
+    Sig SigOf(Node n) => sigs.TryGetValue(n, out var s) ? s : Sig.None;
+
+    /// <summary>One picture forward: every cable passes its sound one step along, sparks fly and fade.</summary>
+    /// <summary>
+    /// Called by the timer. The sound moves along the cables by the clock, not by how many pictures got drawn, so a
+    /// slow picture makes the motion coarser and never slower.
+    /// </summary>
+    void AnimateByClock()
+    {
+        long now = Environment.TickCount64, since = lastFrame == 0 ? StepMs : now - lastFrame;
+        lastFrame = now;
+        if (since > 500) { flow.Clear(); sparks.Clear(); owed = 0; since = StepMs; }   // back from the tray: start clean, do not replay old sound
+        else worstGap = Math.Max(worstGap, since);
+        owed += since;
+        for (int i = 0; owed >= StepMs && i < 6; i++, owed -= StepMs) Animate();
+        if (owed >= StepMs) owed = 0;
+    }
+
+    const int StepMs = 33;
+    long owed;
+
+    internal void Animate()
+    {
+        frame++;
+        // The demo's title shows the longest wait between two pictures in the last second: over about 50 ms is a visible hitch.
+        if (demo && (frame % 30 == 0 || draws >= 40)) { gapText = $"{draws} pictures a second, {drawTicks * 1000.0 / Stopwatch.Frequency / Math.Max(1, draws):0.0} ms to draw one, longest gap {worstGap} ms"; worstGap = drawTicks = draws = 0; }
+        var cables = board.Engine.Cables;
+        FindSignals();
+        foreach (var gone in flow.Keys.Where(k => !cables.Contains(k)).ToArray()) flow.Remove(gone);
+        foreach (var c in cables)
+        {
+            if (!flow.TryGetValue(c, out var h)) flow[c] = h = new float[FlowSteps];
+            // A sudden loud moment is about to reach the far jack: a small burst there.
+            if (h[^2] - h[^1] > 0.3f && rects.TryGetValue(c.To, out var r)) Burst(InJack(r), theme.Signal(SigOf(c.From)));
+            Array.Copy(h, 0, h, 1, FlowSteps - 1);
+            h[0] = MathF.Sqrt(Math.Min(1, c.From.Peak));   // square root: quiet sound still shows
+        }
+        for (int i = sparks.Count - 1; i >= 0; i--)
+        {
+            var s = sparks[i];
+            if (s.Life <= 0.07f) { sparks.RemoveAt(i); continue; }
+            sparks[i] = s with { At = new PointF(s.At.X + s.Speed.X, s.At.Y + s.Speed.Y), Speed = new PointF(s.Speed.X * 0.94f, s.Speed.Y * 0.94f + 0.12f * S), Life = s.Life - 0.07f };
+        }
+    }
+
+    void Burst(Point at, Color color)
+    {
+        if (sparks.Count > 200) return;
+        for (int i = 0; i < 7; i++)
+        {
+            double a = rnd.NextDouble() * Math.PI * 2, v = (1 + rnd.NextDouble() * 2.5) * S;
+            sparks.Add(new Spark(at, new PointF((float)(Math.Cos(a) * v), (float)(Math.Sin(a) * v)), 1, color));
+        }
+    }
+
+    // ---- drawing ----
+
+    string? drawError;
+
+    /// <summary>A theme that cannot be drawn must not take the window down: the house theme comes back and the bottom line says why.</summary>
+    void Draw(Graphics g)
+    {
+        try { DrawBoard(g); }
+        catch (Exception e) when (theme != Themes.BuiltIn[0])
+        {
+            drawError = $"The theme \"{theme.Name}\" could not be drawn ({e.Message}). Back on {Themes.BuiltIn[0].Name}.";
+            SetTheme(Themes.BuiltIn[0]);
+        }
+    }
+
+    void DrawBoard(Graphics g)
+    {
+        if (canvas.Width < 10 || canvas.Height < 10) return;
+        LayoutNodes();
+        FindSignals();
+        var t = theme;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAlias;   // grid fitting squeezed the spaces out of the serif themes ("All PCsound")
+        var cables = board.Engine.Cables;
+
+        DrawBackground(g);
+
+        using (var head = new SolidBrush(t.Heading))
+        {
+            string[] heads = ["Sources", "Pedals", "Outputs"];
+            int w = Px(250);
+            int[] hx = [Px(22), (canvas.Width - w) / 2, canvas.Width - w - Px(22)];
+            for (int i = 0; i < 3; i++) g.DrawString(t.Caps ? heads[i].ToUpperInvariant() : heads[i], headFace, head, hx[i], Px(34) - headFace.Height);
+        }
+
+        var drop = DropTarget(mouse);
+        foreach (var (n, r) in rects) DrawBody(g, n, r, n == drop);
+
+        // Cables lie over the boxes but under the words, so a cable that does cross a box never hides its name or its knob.
+        FindPaths(cables);
+        foreach (var c in cables)
+            if (paths.TryGetValue(c, out var path)) DrawCable(g, path, t.Signal(SigOf(c.From)), flow.GetValueOrDefault(c), LookOf(c));
+        if (dragFrom != null && rects.TryGetValue(dragFrom, out var from))
+            DrawCable(g, DragPath(from), t.Signal(SigOf(dragFrom)), null, theme.Cable);
+
+        foreach (var (n, r) in rects) DrawFace(g, n, r);
+        foreach (var (n, r) in rects)
+        {
+            if (n.HasIn) DrawJack(g, InJack(r), cables.Where(c => c.To == n).Select(c => (t.Signal(SigOf(c.From)), flow.GetValueOrDefault(c)?[^1] ?? 0)).ToArray());
+            if (n.HasOut) DrawJack(g, OutJack(r), cables.Where(c => c.From == n).Select(c => (t.Signal(SigOf(n)), flow.GetValueOrDefault(c)?[0] ?? 0)).ToArray());
+        }
+
+        DrawCableEnds(g, cables);
+
+        foreach (var s in sparks)
+        {
+            using var b = new SolidBrush(Themes.Alpha(lightBoard ? s.Color : Themes.Blend(s.Color, Color.White, 0.5f), s.Life));
+            float size = (1.5f + 2 * s.Life) * S;
+            g.FillEllipse(b, s.At.X - size / 2, s.At.Y - size / 2, size, size);
+        }
+
+        DrawLegend(g, cables.Length == 0);
+    }
+
+    void DrawBackground(Graphics g)
+    {
+        // The still part is painted once per theme and window size, then copied: it was a third of every picture's cost.
+        if (backdrop == null || backdrop.Size != canvas.Size || backdropOf != theme)
+        {
+            backdrop?.Dispose();
+            backdrop = new Bitmap(canvas.Width, canvas.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            backdropOf = theme;
+            using var b = Graphics.FromImage(backdrop);
+            var all = new Rectangle(0, 0, canvas.Width, canvas.Height);
+            using (var wash = new LinearGradientBrush(all, theme.Back, theme.Back2, 90f)) b.FillRectangle(wash, all);
+            if (tile != null) b.FillRectangle(tile, all);
+        }
+        g.DrawImageUnscaled(backdrop, 0, 0);
+        if (theme.Pattern != Pattern.Horizon) return;
+
+        // A lit road running to the horizon, sliding toward you.
+        float hy = canvas.Height * 0.55f, cx = canvas.Width / 2f, depth = canvas.Height - hy;
+        using var line = new Pen(Themes.Alpha(theme.PatternInk, 0.35f), S);
+        using var glow = new LinearGradientBrush(new RectangleF(0, hy - Px(70), canvas.Width, Px(71)), Color.Transparent, Themes.Alpha(theme.PatternInk, 0.22f), 90f);
+        g.FillRectangle(glow, 0, hy - Px(69), canvas.Width, Px(69));
+        for (int i = -14; i <= 14; i++) g.DrawLine(line, cx + i * Px(18), hy, cx + i * canvas.Width * 0.16f, canvas.Height);
+        float slide = frame % 30 / 30f;
+        for (int k = 0; k < 9; k++)
+        {
+            float f = (k + slide) / 9f, y = hy + depth * f * f;
+            g.DrawLine(line, 0, y, canvas.Width, y);
+        }
+    }
+
+    internal (Color Top, Color Bottom, Color Text, Color Dim) Coat(Node n)
+    {
+        var t = theme;
+        Color top = t.Box, bottom = t.Box2, text = t.Text, dim = t.Dim;
+        string[] id = n.Id.Split(':');
+        if (id.Length > 1 && id[0] == "pedal" && t.Pedals != null && t.Pedals.TryGetValue(id[1], out var enamel))
+        {
+            top = enamel; bottom = Themes.Blend(enamel, Color.Black, 0.12f);
+            bool pale = Themes.Contrast(Color.FromArgb(17, 17, 17), enamel) > Themes.Contrast(Color.White, enamel);
+            text = pale ? Color.FromArgb(17, 17, 17) : Color.White;
+            dim = pale ? Color.FromArgb(60, 60, 60) : Color.FromArgb(225, 225, 225);
+        }
+        if (n.Muted)   // a box that is off sinks into the board
+        {
+            top = Themes.Blend(top, t.Back, 0.5f); bottom = Themes.Blend(bottom, t.Back, 0.5f);
+            text = Themes.Blend(text, top, 0.45f);
+        }
+        // Whatever the theme, the enamel or the dimming did, the words must still stand out from the box they are on.
+        Color seenTop = top, seenBottom = bottom;
+        if (theme.BoxLook == BoxLook.Hud) seenTop = seenBottom = Themes.Blend(theme.Back, top, n.Muted ? 0.3f : 0.6f);   // glass: judge against what shows through
+        Color Readable(Color c, double least)
+        {
+            if (Themes.Contrast(c, seenTop) >= least && Themes.Contrast(c, seenBottom) >= least) return c;
+            Color dark = Color.FromArgb(24, 24, 24), light = Color.FromArgb(240, 240, 240), mid = Themes.Blend(seenTop, seenBottom, 0.5f);
+            return Themes.Contrast(dark, mid) > Themes.Contrast(light, mid) ? dark : light;
+        }
+        return (top, bottom, Readable(text, n.Muted ? 3 : 4.5), Readable(dim, 3));
+    }
+
+    void DrawBody(Graphics g, Node n, Rectangle r, bool dropTarget)
+    {
+        var t = theme; float s = S;
+        var (top, bottom, _, _) = Coat(n);
+        using var path = Rounded(r, Px(t.Radius));
+        if (t.BoxLook == BoxLook.Hud)
+        {
+            using var glass = new SolidBrush(Themes.Alpha(top, n.Muted ? 0.3f : 0.6f));
+            using var thin = new Pen(Themes.Alpha(t.Edge, n.Muted ? 0.3f : 0.75f), s);
+            using var bracket = new Pen(n.Muted ? Themes.Alpha(t.Trim, 0.35f) : t.Trim, 2 * s);
+            g.FillPath(glass, path); g.DrawPath(thin, path);
+            int k = Px(9);
+            foreach (var (cx, cy, dx, dy) in new[] { (r.Left, r.Top, 1, 1), (r.Right, r.Top, -1, 1), (r.Left, r.Bottom, 1, -1), (r.Right, r.Bottom, -1, -1) })
+            {
+                g.DrawLine(bracket, cx, cy, cx + dx * k, cy);
+                g.DrawLine(bracket, cx, cy, cx, cy + dy * k);
+            }
+        }
+        else
+        {
+            var below = r; below.Offset(0, Px(3));
+            using (var shadowPath = Rounded(below, Px(t.Radius)))
+            using (var shadow = new SolidBrush(Color.FromArgb(lightBoard ? 55 : 90, 0, 0, 0))) g.FillPath(shadow, shadowPath);
+            using (var fill = new LinearGradientBrush(Rectangle.Inflate(r, 1, 1), top, bottom, 90f)) g.FillPath(fill, path);
+            using (var edge = new Pen(t.Edge, (t.BoxLook == BoxLook.Amp ? 2.5f : 1f) * s)) g.DrawPath(edge, path);
+            var inner = Rectangle.Inflate(r, -Px(4), -Px(4));
+            if (t.BoxLook == BoxLook.Amp)
+            {
+                using var piping = new Pen(t.Trim, 1.5f * s);
+                using var p2 = Rounded(inner, Math.Max(1, Px(t.Radius) - Px(2)));
+                g.DrawPath(piping, p2);
+            }
+            else
+            {
+                // a line of light along the top edge and of shade along the bottom: the box reads as raised
+                using var lightPen = new Pen(Color.FromArgb(55, 255, 255, 255), s);
+                using var darkPen = new Pen(Color.FromArgb(70, 0, 0, 0), s);
+                g.DrawLine(lightPen, r.Left + Px(t.Radius), r.Top + s, r.Right - Px(t.Radius), r.Top + s);
+                g.DrawLine(darkPen, r.Left + Px(t.Radius), r.Bottom - s, r.Right - Px(t.Radius), r.Bottom - s);
+            }
+            if (t.Screws)
+            {
+                using var screw = new SolidBrush(Themes.Blend(t.Edge, Color.White, 0.45f));
+                using var slot = new Pen(Color.FromArgb(170, 0, 0, 0), s);
+                int inset = Px(t.BoxLook == BoxLook.Amp ? 10 : 7); float rad = 2.5f * s;
+                foreach (var (x, y) in new[] { (r.Left + inset, r.Top + inset), (r.Right - inset, r.Bottom - inset), (r.Left + inset, r.Bottom - inset) })
+                {
+                    g.FillEllipse(screw, x - rad, y - rad, rad * 2, rad * 2);
+                    g.DrawLine(slot, x - rad * 0.7f, y - rad * 0.7f, x + rad * 0.7f, y + rad * 0.7f);
+                }
+            }
+        }
+        if (dropTarget)
+        {
+            using var halo = new Pen(Themes.Alpha(t.Accent, 0.35f), 6 * s);
+            using var ring = new Pen(t.Accent, 2 * s);
+            g.DrawPath(halo, path); g.DrawPath(ring, path);
+        }
+    }
+
+    static string Glyph(Node n) =>   // Segoe MDL2 Assets, the icon font every Windows 10 and 11 has
+        n.Id.StartsWith("mic:") ? "\uE720"
+        : n.Id == "system" ? "\uE7F4"
+        : n.Id.StartsWith("app:") ? "\uECAA"
+        : n.Id == "soundboard" ? "\uE8D6"
+        : n.Id == "tone" ? "\uE9D9"
+        : n.Id == "recorder" ? "\uE7C8"
+        : n.Id.StartsWith("out:") ? (n.Title.Contains("phone", StringComparison.OrdinalIgnoreCase) ? "\uE7F6" : "\uE7F5")
+        : "\uEC4F";
+
+    /// <summary>The colour of a box's picture: the sound's own colour at full strength, whiter as it gets louder, grey when there is none.</summary>
+    Color Ink(bool off, Sig sig, Color colour, float level) =>
+        off || sig == Sig.None ? Themes.Blend(t_Well, Color.White, 0.45f) : Themes.Blend(colour, Color.White, 0.15f + 0.45f * level);
+    Color t_Well => theme.Well;
+
+    /// <summary>Each kind of pedal has a picture of what it does to the sound, drawn in lines so it stays sharp at any size.</summary>
+    static void DrawPedalIcon(Graphics g, string kind, RectangleF q, Color ink)
+    {
+        float cx = q.X + q.Width / 2, cy = q.Y + q.Height / 2, u = q.Width / 22f;
+        using var pen = new Pen(ink, 1.7f * u) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        using var brush = new SolidBrush(ink);
+        PointF P(float x, float y) => new(cx + x * u, cy + y * u);
+        switch (kind)
+        {
+            case "volume":   // bars that grow
+                for (int i = 0; i < 4; i++) g.FillRectangle(brush, cx + (-6 + i * 3.3f) * u, cy + (4 - i * 2.6f - 1.5f) * u, 2.2f * u, (i * 2.6f + 1.5f) * u);
+                break;
+            case "pitch":    // one arrow up, one down
+                g.DrawLines(pen, [P(-5.5f, -1), P(-3, -4.5f), P(-0.5f, -1)]); g.DrawLine(pen, P(-3, -4.5f), P(-3, 4.5f));
+                g.DrawLines(pen, [P(0.5f, 1), P(3, 4.5f), P(5.5f, 1)]); g.DrawLine(pen, P(3, 4.5f), P(3, -4.5f));
+                break;
+            case "robot":    // a square head with two eyes and an aerial
+                g.DrawRectangle(pen, cx - 5 * u, cy - 3 * u, 10 * u, 8 * u);
+                g.FillEllipse(brush, cx - 3.4f * u, cy - 0.6f * u, 2.2f * u, 2.2f * u); g.FillEllipse(brush, cx + 1.2f * u, cy - 0.6f * u, 2.2f * u, 2.2f * u);
+                g.DrawLine(pen, P(0, -3), P(0, -5.5f)); g.FillEllipse(brush, cx - 1.1f * u, cy - 7 * u, 2.2f * u, 2.2f * u);
+                break;
+            case "echo":     // a sound and its repeats, each fainter
+                for (int i = 0; i < 3; i++)
+                {
+                    using var fade = new Pen(Color.FromArgb(255 - i * 75, ink), 1.7f * u) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                    float rad = (3 + i * 3) * u;
+                    g.DrawArc(fade, cx - 6 * u - rad, cy - rad, rad * 2, rad * 2, -50, 100);
+                }
+                break;
+            case "fuzz":     // a wave with its tops cut flat
+                g.DrawLines(pen, [P(-7, 0), P(-5.5f, -4), P(-2.5f, -4), P(-1, 0), P(1, 4), P(4, 4), P(5.5f, 0), P(7, 0)]);
+                break;
+            case "wobble":   // a wave
+                g.DrawCurve(pen, [P(-7, 0), P(-5, -3.5f), P(-1.5f, 3.5f), P(1.5f, -3.5f), P(5, 3.5f), P(7, 0)], 0.5f);
+                break;
+            case "phone":    // a handset
+                g.DrawArc(pen, cx - 6 * u, cy - 3 * u, 12 * u, 11 * u, 200, 140);
+                g.FillEllipse(brush, cx - 7.6f * u, cy - 0.5f * u, 4.2f * u, 5 * u); g.FillEllipse(brush, cx + 3.4f * u, cy - 0.5f * u, 4.2f * u, 5 * u);
+                break;
+            default:
+                g.DrawEllipse(pen, cx - 4 * u, cy - 4 * u, 8 * u, 8 * u);
+                break;
+        }
+    }
+
+    void DrawFace(Graphics g, Node n, Rectangle r)
+    {
+        var t = theme; float s = S;
+        var (top, _, text, dim) = Coat(n);
+        bool off = n.Muted;
+        var sig = SigOf(n);
+        Color colour = OnScreen(t.Signal(sig));
+        float peak = n.Peak, level = MathF.Sqrt(Math.Min(1, peak));
+        using var line = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+
+        // the medallion on the left: a knob on a pedal, a picture of the thing on every other box
+        var k = KnobRect(r);
+        PointF mid = new(k.Left + k.Width / 2f, k.Top + k.Height / 2f);
+        if (n.KnobText != null)
+        {
+            float rad = k.Width / 2f - 2 * s;
+            using var track = new Pen(t.Well, 3 * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using var value = new Pen(off ? dim : t.Accent, 3 * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawArc(track, mid.X - rad, mid.Y - rad, rad * 2, rad * 2, 135, 270);
+            if (n.Value > 0.005f) g.DrawArc(value, mid.X - rad, mid.Y - rad, rad * 2, rad * 2, 135, 270 * n.Value);
+            float cap = rad - 5 * s;
+            using var body = new LinearGradientBrush(new RectangleF(mid.X - cap, mid.Y - cap, cap * 2, cap * 2 + 1), Themes.Blend(t.Knob, Color.White, 0.18f), Themes.Blend(t.Knob, Color.Black, 0.25f), 90f);
+            using var rim = new Pen(Color.FromArgb(150, 0, 0, 0), s);
+            g.FillEllipse(body, mid.X - cap, mid.Y - cap, cap * 2, cap * 2);
+            g.DrawEllipse(rim, mid.X - cap, mid.Y - cap, cap * 2, cap * 2);
+            double angle = (135 + 270 * n.Value) * Math.PI / 180;
+            using var pointer = new Pen(Themes.Luminance(t.Knob) > 0.35 ? Color.FromArgb(20, 20, 20) : Color.White, 2 * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLine(pointer, mid.X + (float)Math.Cos(angle) * cap * 0.35f, mid.Y + (float)Math.Sin(angle) * cap * 0.35f, mid.X + (float)Math.Cos(angle) * cap * 0.92f, mid.Y + (float)Math.Sin(angle) * cap * 0.92f);
+        }
+        else
+        {
+            float rad = 14 * s;
+            using var well = new SolidBrush(t.Well);
+            g.FillEllipse(well, mid.X - rad, mid.Y - rad, rad * 2, rad * 2);
+            // the picture lights up in the colour of the sound in the box, brighter when it is louder
+            Color ink = Ink(off, sig, colour, level);
+            using var inkBrush = new SolidBrush(ink);
+            using var ring = new Pen(Themes.Alpha(ink, 0.55f + 0.45f * level), 1.5f * s);
+            using var centre = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawEllipse(ring, mid.X - rad, mid.Y - rad, rad * 2, rad * 2);
+            g.DrawString(Glyph(n), iconFace, inkBrush, new RectangleF(mid.X - rad, mid.Y - rad + s, rad * 2, rad * 2), centre);
+        }
+
+        using (var textBrush = new SolidBrush(text))
+        using (var dimBrush = new SolidBrush(dim))
+        using (var badBrush = new SolidBrush(Themes.Contrast(t.Bad, top) > 2 ? t.Bad : text))
+        using (var warnBrush = new SolidBrush(Themes.Contrast(t.Warn, top) >= 3 ? t.Warn : t.Text))
+        {
+            bool pedal = n.KnobText != null;
+            if (pedal)
+            {
+                // a pedal's own picture, in a small well beside its lamp
+                var q = new RectangleF(r.Right - Px(62), r.Top + Px(5), Px(22), Px(22));
+                Color ink = Ink(off, sig, colour, level);
+                using var well = new SolidBrush(t.Well);
+                using var ring = new Pen(Themes.Alpha(ink, 0.55f + 0.45f * level), 1.5f * s);
+                g.FillEllipse(well, q); g.DrawEllipse(ring, q);
+                DrawPedalIcon(g, n.Id.Split(':') is { Length: > 1 } id ? id[1] : "", q, ink);
+            }
+            var where = new RectangleF(r.Left + Px(56), r.Top + Px(7), r.Width - Px(56) - Px(pedal ? 66 : 36), titleFace.Height);
+            g.DrawString(t.Caps ? n.Title.ToUpperInvariant() : n.Title, titleFace, textBrush, where, line);
+            where.Y += titleFace.Height - s;
+            where.Width = r.Width - Px(56) - Px(pedal ? 66 : 36);
+            where.Height = face.Height;
+            string? error = n.Error;
+            string? offText = !off ? null : n.HasIn && n.HasOut ? "off: sound passes through" : "muted";
+            g.DrawString(error ?? offText ?? n.KnobText ?? n.Sub, face, error != null ? badBrush : off ? warnBrush : dimBrush, where, line);
+        }
+
+        // the little screen: the wave that is inside the box right now
+        var screen = Screen(r);
+        using (var well = new SolidBrush(t.Well))
+        using (var glass = Rounded(screen, Px(3))) g.FillPath(well, glass);
+        var block = n.HasOut ? n.Out : n.In;
+        var pts = new PointF[48];
+        float half = screen.Height / 2f - s, gain = 3f;
+        for (int i = 0; i < pts.Length; i++)
+        {
+            float v = off && !(n.HasIn && n.HasOut) ? 0 : Math.Clamp(block[i * (Engine.BlockFrames / pts.Length) * 2] * gain, -1, 1);
+            pts[i] = new PointF(screen.Left + 3 * s + i * (screen.Width - 6 * s) / (pts.Length - 1), screen.Top + screen.Height / 2f - v * half);
+        }
+        Color trace = peak > 1 ? t.Bad : sig == Sig.None ? Themes.Blend(t.Well, Color.White, 0.25f) : colour;
+        if (t.Glow > 0.5f && peak > 0.003f)
+        {
+            using var halo = new Pen(Themes.Alpha(trace, 0.25f), 3.5f * s) { LineJoin = LineJoin.Round };
+            g.DrawLines(halo, pts);
+        }
+        using (var pen = new Pen(trace, 1.3f * s) { LineJoin = LineJoin.Round }) g.DrawLines(pen, pts);
+
+        // the level ladder down the right side: five lights, the fourth amber, the top one red for "too loud"
+        {
+            float x = r.Right - Px(28), wide = Px(9), topY = r.Top + Px(28), bottomY = r.Bottom - Px(7), gapY = 1.6f * s;
+            float tall = (bottomY - topY - gapY * 4) / 5;
+            float shown = off && !(n.HasIn && n.HasOut) ? 0 : level;
+            for (int i = 0; i < 5; i++)
+            {
+                bool on = peak > 1 || shown * 5 >= i + 0.5f;
+                Color paint = i == 4 ? t.Bad : i == 3 ? t.Warn : sig == Sig.None ? t.Lamp : colour;
+                var seg = new RectangleF(x, bottomY - (i + 1) * tall - i * gapY, wide, tall);
+                if (on && t.Glow > 0.3f) using (var halo = new SolidBrush(Themes.Alpha(paint, 0.25f * t.Glow))) g.FillRectangle(halo, RectangleF.Inflate(seg, 2 * s, 1.2f * s));
+                using var fill = new SolidBrush(on ? OnScreen(paint) : t.Well);
+                g.FillRectangle(fill, seg);
+            }
+        }
+
+        // the lamp: the on/off switch. Lit when on, and it breathes with the sound.
+        var sw = Switch(r);
+        if (off)
+        {
+            using var dark = new SolidBrush(t.Well);
+            using var rim = new Pen(Themes.Alpha(t.Edge, 0.9f), s);
+            g.FillEllipse(dark, sw); g.DrawEllipse(rim, sw);
+        }
+        else
+        {
+            float spread = (3 + 5 * level) * s;
+            using var halo = new SolidBrush(Themes.Alpha(t.Lamp, (0.14f + 0.3f * level) * Math.Max(0.4f, t.Glow)));
+            using var lamp = new SolidBrush(t.Lamp);
+            using var shine = new SolidBrush(Color.FromArgb(170, 255, 255, 255));
+            g.FillEllipse(halo, sw.Left - spread, sw.Top - spread, sw.Width + spread * 2, sw.Height + spread * 2);
+            g.FillEllipse(lamp, sw);
+            g.FillEllipse(shine, sw.Left + sw.Width * 0.22f, sw.Top + sw.Height * 0.18f, sw.Width * 0.3f, sw.Height * 0.3f);
+        }
+    }
+
+    /// <summary>Along the bottom: what each colour means, then one line of how-to (or what went wrong).</summary>
+    void DrawLegend(Graphics g, bool empty)
+    {
+        var t = theme; float s = S;
+        float y = canvas.Height - face.Height - Px(9), x = Px(22);
+        using (var band = new SolidBrush(Themes.Alpha(t.Back2, 0.85f))) g.FillRectangle(band, 0, y - Px(6), canvas.Width, canvas.Height - y + Px(6));
+        using var ink = new SolidBrush(t.Heading);
+        foreach (var (name, kind) in new[] { ("voice", Sig.Voice), ("sound effects", Sig.Sounds), ("apps and PC sound", Sig.Apps), ("test tone", Sig.Tone), ("a mix", Sig.Voice | Sig.Sounds) })
+        {
+            using var dot = new SolidBrush(t.Signal(kind));
+            using var rim = new Pen(Themes.Alpha(t.Heading, 0.5f), s);
+            float d = 9 * s, top = y + (face.Height - d) / 2;
+            g.FillEllipse(dot, x, top, d, d); g.DrawEllipse(rim, x, top, d, d);
+            x += d + 5 * s;
+            g.DrawString(name, face, ink, x, y);
+            x += g.MeasureString(name, face).Width + 12 * s;
+        }
+        string? unsaved = Board.SaveError ?? drawError;
+        string help = unsaved ?? (empty
+            ? "No cables yet. Drag from the round jack on the right edge of a box and drop it on another box."
+            : "Drag a plug off a jack to move it.  Lamp: on or off.  Right-click: more.  F6: next theme.");
+        using var helpBrush = new SolidBrush(unsaved != null && Themes.Contrast(t.Bad, t.Back2) >= 3 ? t.Bad : t.Heading);
+        using var right = new StringFormat { Alignment = StringAlignment.Far, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+        g.DrawString(help, face, helpBrush, new RectangleF(x, y, Math.Max(10, canvas.Width - x - Px(22)), face.Height), right);
+    }
+
+    static GraphicsPath Rounded(Rectangle r, int d)
+    {
+        var p = new GraphicsPath();
+        if (d < 1) { p.AddRectangle(r); return p; }
+        p.AddArc(r.Left, r.Top, d * 2, d * 2, 180, 90);
+        p.AddArc(r.Right - d * 2, r.Top, d * 2, d * 2, 270, 90);
+        p.AddArc(r.Right - d * 2, r.Bottom - d * 2, d * 2, d * 2, 0, 90);
+        p.AddArc(r.Left, r.Bottom - d * 2, d * 2, d * 2, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+}

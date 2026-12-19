@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>win-util-switchboard</AssemblyName>
     <RootNamespace>WinUtilSwitchboard</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.4.0</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
 

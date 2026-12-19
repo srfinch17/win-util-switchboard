@@ -8,12 +8,13 @@ abstract class Node
 {
     public string Id = "";          // stable key, used in the saved board
     public string Title = "";
-    public string Sub = "";         // small grey line under the title
+    public volatile string Sub = "";   // small grey line under the title
     public virtual bool HasIn => true;
     public virtual bool HasOut => true;
     public float Value = 0.5f;      // the knob, 0..1 (pedals only)
     public virtual string? KnobText => null;   // non-null means "draw a knob"
     public volatile string? Error;
+    public volatile bool Muted;     // the switch on the box: a source or output goes silent, a pedal passes sound through unchanged
     public volatile float Peak, MaxPeak;
     public double SumSquares; public long Samples;   // for the average level that --run prints
 
@@ -62,10 +63,20 @@ sealed class Engine
 
     public bool Connect(Node from, Node to)
     {
-        if (!from.HasOut || !to.HasIn || from == to || cables.Any(c => c.From == from && c.To == to)) return false;
+        if (!CanConnect(from, to)) return false;
         cables = [.. cables, new Cable(from, to)];
         return true;
     }
+
+    /// <summary>
+    /// False for a cable that would close a ring (the sound of "to" already reaches "from"). A ring feeds a sound back
+    /// into itself: with an echo in it the level doubles every pass and every output is pinned at full volume.
+    /// </summary>
+    public bool CanConnect(Node from, Node to) =>
+        from.HasOut && to.HasIn && from != to && !cables.Any(c => c.From == from && c.To == to) && !Reaches(to, from, 0);
+
+    bool Reaches(Node a, Node b, int depth) =>
+        a == b || (depth < 64 && cables.Any(c => c.From == a && Reaches(c.To, b, depth + 1)));
 
     public void Disconnect(Cable c) => cables = cables.Where(x => x != c).ToArray();
 
@@ -78,7 +89,7 @@ sealed class Engine
 
     float[] Compute(Node n, Cable[] cs)
     {
-        // Stamped before its inputs are read: a loop of cables hears this node's previous block instead of recursing forever.
+        // Stamped before its inputs are read. Connect refuses rings, so this only guards against one arriving some other way.
         if (n.Stamp == tick) return n.Out;
         n.Stamp = tick;
         Array.Clear(n.In);
@@ -88,13 +99,36 @@ sealed class Engine
             var src = Compute(c.From, cs);
             for (int i = 0; i < BlockSamples; i++) n.In[i] += src[i];
         }
-        n.Process(n.In, n.Out);
+        bool muted = n.Muted;
+        if (!n.HasOut)
+        {
+            // An output: measured before the clamp, so a mix that is too loud shows on the meter as over 1.
+            if (muted) Array.Clear(n.In);
+            Measure(n, n.In);
+            for (int i = 0; i < BlockSamples; i++) n.In[i] = Math.Clamp(n.In[i], -1f, 1f);
+            n.Process(n.In, n.Out);
+        }
+        else
+        {
+            // A pedal that is off still listens, so its memory is fresh when it is switched on (no blip of old sound).
+            if (muted && n.HasIn) { n.Process(n.In, n.Out); Array.Copy(n.In, n.Out, BlockSamples); }
+            else
+            {
+                n.Process(n.In, n.Out);   // a muted source still runs, so its device buffer keeps draining
+                if (muted) Array.Clear(n.Out);
+            }
+            Measure(n, n.Out);
+        }
+        return n.Out;
+    }
+
+    static void Measure(Node n, float[] block)
+    {
         float peak = 0;
-        foreach (var v in n.HasOut ? n.Out : n.In) { peak = Math.Max(peak, Math.Abs(v)); n.SumSquares += v * v; }
+        foreach (var v in block) { peak = Math.Max(peak, Math.Abs(v)); n.SumSquares += v * v; }
         n.Samples += BlockSamples;
         n.Peak = Math.Max(peak, n.Peak * 0.85f);
         n.MaxPeak = Math.Max(peak, n.MaxPeak);
-        return n.Out;
     }
 
     [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);

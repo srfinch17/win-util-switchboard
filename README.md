@@ -8,31 +8,131 @@ SOURCES                 PEDALS               OUTPUTS
 Microphone        o--.   Volume               o  Headphones
 All PC sound      o   '-o Voice changer o--.  o  Speakers
 an app you added  o------------------------'-o  CABLE Input (the virtual microphone)
-Soundboard        o     Robot
+Soundboard        o     Robot                 o  Recorder
 Test tone         o     Echo
 ```
 
-- **Sources** (left): each microphone, "All PC sound", any app you add with **+ App**, the soundboard, a test tone.
+- **Sources** (left): each microphone, "All PC sound", any app you add with **Add app sound**, the soundboard, a test tone.
 - **Pedals** (middle): Volume, Voice changer (pitch, an octave down to an octave up), Robot, Echo. Each has one knob: drag it.
-- **Outputs** (right): each speaker, headset or virtual cable.
+  **Add pedal** adds another of any kind, for example a second Volume so the music and your voice each get their own.
+  Three more kinds are only in that menu: **Fuzz** (gritty), **Wobble** (the pitch wavers) and **Telephone** (thin and crackly).
+  No pedal changes speed: live sound cannot be played faster than it arrives. The Voice changer turned up is the "chipmunk" one.
+- **Outputs** (right): each speaker, headset or virtual cable, and the **Recorder**.
 
 ## Using it
 
 - **Plug:** drag from the jack on a box's right edge and drop on another box.
 - **Unplug or move:** drag the plug off a left jack. Drop it on another box to move it, or on empty space to remove it.
+- **No rings:** a cable that would feed a box back into itself (Echo into Volume into Echo) is refused, because
+  the sound would build up to full volume.
 - **Split:** drag a second cable from the same jack. **Mix:** drop several cables on the same box.
 - **Chain pedals:** microphone to Voice changer, Voice changer to Echo, Echo to an output.
-- **Right-click a box:** unplug every cable, or remove an app.
-- **Rescan:** press it after you plug in a headset or add a sound file.
+- **Switch a box off:** click the lamp in its top right corner. A source or an output goes silent. A pedal that is off
+  passes the sound straight through, so the voice changer can be turned off without unplugging anything.
+- **Right-click a box:** unplug every cable, or remove an app or a pedal.
+- **Route a cable:** cables find their own way round the pedals. To choose the way yourself, press on a cable and
+  drag (a click alone does nothing): that puts a pin (a small ring) in it, and the cable runs through the pin. Drag a pin to move it. Add up to 40: as many
+  as you like. Right-click a pin to remove it, or right-click the cable and choose **Remove every pin**.
+- **Name a cable:** right-click it and choose **Name this cable...**. The name hangs on the cable as a tag.
+- **Change one cable's look:** right-click it and pick rubber, braided cloth, neon tube or thin wire. The colour
+  cannot be changed: it always says where the sound started.
+- A tag and a look stay with the cable when you move its plug to another box. Pins stay only if the plug goes back
+  into the box it came out of. Unplugging the cable drops all three.
+- **Rescan:** press it after you plug in a headset or add a sound file. It restarts the whole board: a short gap in
+  everything, sounds that are playing stop, and a recording ends.
+- A box that says **stopped (unplugged?)** in red lost its device. Plug the device back in and press **Rescan**.
 - A device is only opened while a cable is plugged into it. An unplugged microphone is not listening.
 - The board is saved every time you change it and comes back the next time.
+- **Turn a knob:** press on it and drag up or right for more, down or left for less.
+- The little screen on a box shows the wave inside it. A wave that turns red is louder than an output can play, and
+  will crackle. Turn it down with a Volume pedal.
+- The five small lights down the right side of a box show how loud it is. The top one is red and means too loud.
+- **The top strip:** hold the mouse over a key to read what it does. The last key has a lamp: green when the
+  microphones are live, red when muted. Clicking it is the same as Ctrl+Alt+M.
+- **The bottom strip:** one pad for each sound file. A pad lights while its sound plays.
+
+## What the colours and the movement mean
+
+Everything that moves is showing real sound, except the road in the Neon Arcade theme, which is decoration.
+
+- **Colour says where a sound started:** one colour each for voice (a microphone), sound effects (the Soundboard),
+  apps and PC sound, and the test tone. Where two kinds meet, the cable after that point takes the "mix" colour.
+  A source that is switched off counts as nothing, so the colours after it change to what is still coming through.
+  The colour follows the cables, not the loudness: a microphone that is on but silent still colours its route.
+  The key is along the bottom of the window. A cable, the band on each of its plugs, the picture on a box and the box's
+  screen all take the colour of what is in them.
+- **A cable glows where the sound is.** The glow enters at the source end and takes a little under a second to
+  cross, so a word or a drum hit can be watched travelling to the next box. A sudden loud moment makes a few sparks
+  where it lands. A cable with silence in it is dull.
+- **The lamp** on a box is lit while the box is on and swells with the sound. A box that is off is dimmed.
+
+## Themes
+
+The **Theme** button lists the looks; **F6** steps to the next one, **Shift+F6** back. The choice is remembered.
+
+| Theme | Look |
+|---|---|
+| Night Shift | dark and calm; the plain one |
+| Tangerine Stack | orange amp covering, cream panels, basket-weave cloth |
+| Plexi Gold | black amp, gold panels, white piping |
+| Stompbox Row | a pedalboard on a plank; each kind of pedal has its own enamel colour |
+| Operator 1920 | a telephone exchange: bakelite, brass, cloth cords |
+| Glass HUD | thin lines of light, corner brackets, no solid boxes |
+| Neon Arcade | neon tube cables and a moving road to the horizon |
+| Studio Rack | the light one: brushed aluminium rack units |
+| Tweed '59 | tweed cloth and an oxblood panel |
+| Phosphor | a green screen terminal with scanlines |
+
+**Make your own:** Theme, then **Save a copy of this theme to edit**. That writes a `.json` file into the `themes`
+folder beside `board.json` and opens the folder. Every colour is `"#RRGGBB"` (six digits). Give the theme a `Name` of its own: a file with no name, or with the name of
+a built-in theme, is skipped. Also in the file: the fonts, the texture
+behind the boxes (`Pattern`), how a box is built (`BoxLook`: Pedal, Amp, Panel or Hud), how a cable is drawn (`Cable`:
+Rubber, Cloth, Neon or Wire), how much glow, and under `Pedals` a colour for each kind of pedal. Save the file, then
+Theme, **Read the themes folder again**. A file that cannot be read is skipped; a colour that cannot be read shows
+as bright magenta so it is easy to find. Corner roundness, cable width and glow are held to sensible ranges. If a
+theme still cannot be drawn, the window goes back to Night Shift and the bottom line says why.
+
+**Trying the looks with no sound:** `win-util-switchboard --demo` opens a board of made-up devices that play
+by themselves into nothing. No real device is opened and your saved board is not touched. The theme you pick there
+is the one the real window opens with too. **F2** (or the Note button)
+saves a line about what is on screen to `ui-notes.txt` beside `board.json`, with the theme's name.
+
+## It keeps running
+
+Closing the window with the X only hides it: the cables keep carrying sound, and an icon stays in the tray (the row
+of small icons by the clock). Double-click the icon to bring the window back. Right-click it to mute the microphones,
+stop the sounds, or **Exit**, which is what really stops it. Starting the switchboard again while it is running only
+brings the window back.
+
+## Keys that work from inside a game
+
+- `Ctrl+Alt+1` to `Ctrl+Alt+9`: play the first nine sounds.
+- `Ctrl+Alt+0`: stop every sound that is playing.
+- `Ctrl+Alt+M`: mute every microphone that has a cable; press again to bring them back. A low beep means muted, a
+  high beep means back on, and the window title and tray icon say "microphones muted". The mute is remembered: if you
+  close the app muted, it starts muted. The second press also turns on a microphone you had switched off by its lamp.
+  A long, very low beep means no microphone has a cable, so nothing changed. The beeps play on Windows' default
+  speaker: if that is ever the virtual cable, your friends hear them. Any input box with a cable counts as a
+  microphone here, including CABLE Output if you plugged it in to listen.
+
+The numbers follow the order of the buttons, which is the alphabetical order of the files, so adding a file that
+sorts earlier moves the others up a key. Start file names with `1 `, `2 ` and so on to pin them. If another program already
+uses one of these keys, it will not work here, and the line at the top of the window says so. On keyboards where
+`Ctrl+Alt` is the same as `AltGr`, these keys can get in the way of typing some characters while the app runs.
+
+## Recorder
+
+Plug anything into the **Recorder** box and it writes a `.wav` file until the cable is pulled. To hear what your
+friends hear, plug in the same boxes you plugged into the virtual cable, talk, unplug, and play the file (right-click
+the Recorder, **Open the recordings folder**). A recorder cable is never saved, so a recording cannot start by itself,
+and one recording stops at 10 minutes: pull the plug and plug it in again for another.
 
 ## Soundboard
 
 The buttons along the bottom play the files in the sounds folder (**Sounds folder** opens it). Put `.wav` or `.mp3`
 files there and press **Rescan**. Three starter noises are made the first time. `Ctrl+Alt+1` to `Ctrl+Alt+9` play the
-first nine from anywhere, including inside a game. The sound comes out of the **Soundboard** box, so plug that box
-into wherever it should go.
+first nine from anywhere, including inside a game, and `Ctrl+Alt+0` or the **Stop** button cuts them off. The sound
+comes out of the **Soundboard** box, so plug that box into wherever it should go.
 
 ## Sending sound into a game as your microphone
 
@@ -65,9 +165,9 @@ bar means the sound arrives. Unplug the tone afterwards.
 
 Tips:
 
-- Add the music app with **+ App** and plug only that in. **All PC sound** would also send the game's own sound.
+- Add the music app with **Add app sound** (start it playing first, so it is at the top of the list) and plug only that in. **All PC sound** would also send the game's own sound.
 - To hear the soundboard yourself, plug it into your headphones as well.
-- Plugging your microphone into your own headphones plays your voice back about a tenth of a second late.
+- Plugging your microphone into your own headphones plays your voice back about a fifth of a second late.
 
 ## Install
 
@@ -79,8 +179,9 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 ## Command line
 
-For scripts and testing. These change the saved board, so close the window first. From PowerShell add `| Out-String`
-to see the output.
+For scripts and testing. These change the saved board. An open window notices within a second or two and restarts
+its board to match, the same as **Rescan**: a short gap, and a recording ends. `--run` refuses while the window is
+open, because everything would play twice. From PowerShell add `| Out-String` to see the output.
 
 ```
 win-util-switchboard --status                    every box (title and id) and every cable
@@ -88,16 +189,35 @@ win-util-switchboard --connect <from> <to>       a box is named by its id or a p
 win-util-switchboard --disconnect <from> <to>
 win-util-switchboard --apps                      apps that can be added, the ones making sound first
 win-util-switchboard --add-app <process name>
+win-util-switchboard --add-pedal <kind>          volume, pitch, robot, echo, fuzz, wobble or phone
+win-util-switchboard --remove <box>              an added app or a pedal
+win-util-switchboard --mute <box>                the lamp on a box; --unmute puts it back
+win-util-switchboard --quit                      close the running switchboard, tray icon included
+win-util-switchboard --demo                      a window of made-up devices, to look at the themes
 win-util-switchboard --run <seconds>             run with no window, then print how loud each box got
+win-util-switchboard --run <seconds> --play 2    the same, pressing the second sound button at the start
 ```
 
 ## Limits
 
-- About a tenth of a second of delay from input to output.
-- Once in a long while (15 minutes or more) a source drops a fraction of a second to stay in step with its device.
-- One of each pedal. The boxes arrange themselves; they cannot be moved.
+- About a fifth of a second of delay from a microphone to an output (worked out from the parts, not measured end to end), and a little more through the Voice changer.
+- The boxes arrange themselves; they cannot be moved, and a column does not scroll. More than about five pedals, or
+  a long list of sources or outputs, runs off the bottom of the window (the Recorder is last): make it taller.
+- If the board cannot be saved (another program holds the file), a red line at the bottom of the window says so and
+  the board keeps working unsaved.
+- If `board.json` cannot be read it is copied to `board.json.unreadable` and the board starts empty.
+- A headset plugged in while the app runs appears after **Rescan**, not by itself.
+- A cable goes round the pedals by itself only on the two commonest routes (a source straight to an output, and one
+  pedal to another). A pin's place is kept as a share of the window's width, so pins shift when the window is resized.
 - An app is chosen by its program name. Two copies of the same program are heard as one.
 
 ## Development
 
-`dotnet test`. A pass is the `Passed: 9` line. Built on [NAudio](https://github.com/naudio/NAudio) (MIT licence).
+`dotnet test`. A pass is the `Passed: 30` line. Built on [NAudio](https://github.com/naudio/NAudio) (MIT licence).
+
+`tests/.../SimTests.cs` is a simulated PC: a made-up microphone and music player that each hum one note, and made-up
+headphones and a virtual cable that keep what they are sent. Each test is one person's evening (talk, fire the air
+horn, mute, switch the voice changer off, restart), measured at the far end. Another test feeds sound the way a real
+device does, in uneven chunks from a clock that runs fast or slow, and another plays an output device whose clock is
+off for a simulated hour. One test opens the real window off-screen, works
+it with mouse events, and saves photos of it to `%TEMP%\switchboard-shots`. None of this can say how anything sounds.

@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
-using NAudio.CoreAudioApi;
 
 namespace WinUtilSwitchboard;
 
@@ -11,99 +10,239 @@ sealed class Canvas : Panel
 }
 
 /// <summary>The board: sources on the left, pedals in the middle, outputs on the right, cables dragged between jacks.</summary>
-sealed class MainForm : Form
+sealed partial class MainForm : Form
 {
-    Board board = new(Board.DefaultDir, live: true);
+    Board board;
+    readonly bool headless;   // a test or the demo is driving it with its own board: no tray icon, no hotkeys, no reloading
+    readonly bool demo;       // made-up devices that move by themselves, to look at the themes without any real sound
+    readonly SkinButton themeButton, micButton;
+    readonly List<SkinButton> padButtons = [];
+    readonly HashSet<int> litPads = [];
+    long lastHit;
+    readonly NotifyIcon? tray;
     readonly Canvas canvas = new() { Dock = DockStyle.Fill, BackColor = Color.FromArgb(24, 26, 31) };
-    readonly FlowLayoutPanel pads = new() { Dock = DockStyle.Bottom, AutoScroll = true, Padding = new Padding(8) };
-    readonly FlowLayoutPanel bar = new() { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(6) };
-    readonly Label hint = new() { AutoSize = true, Margin = new Padding(12, 8, 0, 0) };
+    readonly Strip pads = new() { Dock = DockStyle.Bottom, AutoScroll = true };
+    readonly Strip bar = new() { Dock = DockStyle.Top, Nameplate = "Switchboard", Keys = [("Ctrl+Alt+M", "mutes the mics")] };   // the sound keys are written on the pads
+    readonly Label hint = new() { AutoSize = true, Margin = new Padding(10, 16, 0, 0), BackColor = Color.Transparent };
     readonly Dictionary<Node, Rectangle> rects = [];
-    readonly System.Windows.Forms.Timer meters = new() { Interval = 50 };
+    readonly System.Windows.Forms.Timer meters = new() { Interval = 30 };   // Windows rounds this to 31 ms, a steady 32 pictures a second; 33 would flip between 31 and 47
     Node? dragFrom, knobNode;
     Point mouse;
-
-    static readonly Color[] CableColors =
-    [
-        Color.FromArgb(235, 87, 87), Color.FromArgb(242, 201, 76), Color.FromArgb(111, 207, 151),
-        Color.FromArgb(86, 204, 242), Color.FromArgb(187, 134, 252), Color.FromArgb(242, 153, 74),
-    ];
+    bool exiting, toldAboutTray, keysTaken;
+    DateTime fileSeen;
+    int ticks, idle;
+    long lastFrame, worstGap, drawTicks, draws;
+    string gapText = "";
 
     float S => DeviceDpi / 96f;
     int Px(float v) => (int)(v * S);
 
-    public MainForm()
+    public MainForm(Board? test = null, EventWaitHandle? wake = null, EventWaitHandle? quit = null, bool demo = false)
     {
-        Text = "Switchboard";
+        headless = test != null;
+        this.demo = demo;
+        board = test ?? new Board(Board.DefaultDir, live: true);
+        KeyPreview = true;
         ClientSize = new Size(Px(1100), Px(720));
-        MinimumSize = new Size(Px(820), Px(520));
+        MinimumSize = new Size(Px(1000), Px(520));   // narrower, and there is no room for a cable to pass beside the pedals
         StartPosition = FormStartPosition.CenterScreen;
-        pads.Height = Px(64);
+        pads.Height = Px(86);
+        pads.Padding = new Padding(Px(22), Px(9), Px(22), 0);
+        bar.Height = Px(56);
 
-        bar.Controls.Add(BarButton("+ App...", ShowAppMenu));
-        bar.Controls.Add(BarButton("Rescan", _ => Rebuild()));
-        bar.Controls.Add(BarButton("Sounds folder", _ => Process.Start("explorer.exe", board.SoundsDir)));
+        bar.Controls.Add(micButton = BarButton("Mics", "\uE720", _ => ToggleMics(), "Mute or unmute every plugged-in microphone. Ctrl+Alt+M does the same from inside a game."));   // first: the one key that must never be pushed off the strip
+        bar.Controls.Add(BarButton("Add app sound", "\uECAA", ShowAppMenu, "Put one program's sound on the board as its own box: a music player, a game, a browser."));
+        bar.Controls.Add(BarButton("Add pedal", "\uEC4F", ShowPedalMenu, "Another effect box: volume, voice changer, robot, echo, fuzz, wobble or telephone."));
+        bar.Controls.Add(BarButton("Rescan", "\uE72C", _ => Rebuild(), "Look again for headsets, speakers and sound files. Restarts the board: a short gap in the sound."));
+        bar.Controls.Add(BarButton("Sounds", "\uE8B7", _ => Process.Start("explorer.exe", board.SoundsDir), "Open the folder of sound files. Each wav or mp3 in it becomes a pad below."));
+        bar.Controls.Add(themeButton = BarButton("Theme", "\uE790", ShowThemeMenu, "Choose the look. F6 steps to the next one."));
+        bar.Controls.Add(BarButton("Note", "\uE70F", _ => TakeNote(), "Save a line about what is on screen (F2)."));
         bar.Controls.Add(hint);
         Controls.Add(canvas);   // added first so it takes the space the docked bars leave
         Controls.Add(pads);
         Controls.Add(bar);
 
-        canvas.Paint += (_, e) => Draw(e.Graphics);
-        canvas.MouseDown += OnDown;
-        canvas.MouseMove += OnMove;
-        canvas.MouseUp += OnUp;
-        meters.Tick += (_, _) => canvas.Invalidate();
+        canvas.Paint += (_, e) => { long t0 = Stopwatch.GetTimestamp(); Draw(e.Graphics); drawTicks += Stopwatch.GetTimestamp() - t0; draws++; };
+        canvas.MouseDown += (_, e) => OnDown(e);
+        canvas.MouseMove += (_, e) => OnMove(e);
+        canvas.MouseUp += (_, e) => OnUp(e);
+        meters.Tick += (_, _) =>
+        {
+            // Behind another window (a game) it draws 10 pictures a second, not 30: the motion keeps its speed, the cost drops.
+            if (Visible && WindowState != FormWindowState.Minimized && (ActiveForm == this || ++idle % 3 == 0)) { AnimateByClock(); canvas.Invalidate(); }
+            ReloadIfChangedOutside(); ShowMicState(); ShowPads();
+        };
         meters.Start();
-        FormClosed += (_, _) => board.Dispose();
+        FormClosed += (_, _) => { board.Dispose(); tray?.Dispose(); };
+        LoadThemes();
         BuildPads();
+        if (headless) return;
+
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Open", null, (_, _) => ShowWindow());
+        menu.Items.Add("Mute or unmute the microphones   (Ctrl+Alt+M)", null, (_, _) => ToggleMics());
+        menu.Items.Add("Stop the sounds   (Ctrl+Alt+0)", null, (_, _) => StopSounds());
+        menu.Items.Add("Exit", null, (_, _) => Exit());
+        tray = new NotifyIcon { Icon = Icon, Text = "Switchboard", Visible = true, ContextMenuStrip = menu };
+        tray.DoubleClick += (_, _) => ShowWindow();
+        ShowMicState();
+        // A second start of the app sets "wake": bring this window back instead of running twice. --quit sets "quit".
+        On(wake, ShowWindow);
+        On(quit, Exit);
+        void On(EventWaitHandle? signal, Action act)
+        {
+            if (signal != null)
+                ThreadPool.RegisterWaitForSingleObject(signal, (_, _) => { try { BeginInvoke(act); } catch (InvalidOperationException) { } }, null, -1, false);
+        }
     }
 
-    static Button BarButton(string text, Action<Button> click)
+    void Exit() { exiting = true; Close(); }
+
+    /// <summary>Ctrl+Alt+M. In a game the window cannot be seen, so the answer is a beep: low for muted, high for back on.</summary>
+    void ToggleMics()
     {
-        var b = new Button { Text = text, AutoSize = true };
+        bool? muted = board.ToggleMics();
+        // A third, long, very low beep: the key was heard but no microphone has a cable, so nothing changed.
+        Task.Run(() => Console.Beep(muted == null ? 200 : muted.Value ? 400 : 800, muted == null ? 350 : 120));
+        ShowMicState();
+    }
+
+    void ShowMicState()
+    {
+        // Called on every meter tick, so no edit to the board (a pulled cable, a lamp, a reload) can leave it stale.
+        string now = "Switchboard" + (demo ? "  (demo: made-up devices, no real sound;  " + gapText + ")" : "") + (board.MicsMuted ? "  (microphones muted)" : "");
+        // The microphones key on the top strip: its lamp and its words are the state, the key itself flips it.
+        bool any = board.PluggedMics.Any(), muted = board.MicsMuted;
+        string says = !any ? "No mic plugged" : muted ? "Mics muted" : "Mics live";
+        Color lamp = !any ? theme.Idle : muted ? theme.Bad : theme.Lamp;
+        if (micButton.Text != says || micButton.Lamp != lamp) { micButton.Text = says; micButton.Lamp = lamp; micButton.Invalidate(); }
+        if (Text == now) return;
+        Text = now;
+        if (tray != null) tray.Text = now;
+    }
+
+    readonly ToolTip tips = new();
+
+    SkinButton BarButton(string text, string glyph, Action<Button> click, string tip)
+    {
+        var b = new SkinButton { Text = text, Glyph = glyph, AutoSize = true, Margin = new Padding(3, 8, 3, 0) };
+        tips.SetToolTip(b, tip);
         b.Click += (_, _) => click(b);
         return b;
+    }
+
+    void PlayPad(int index) { board.Play(index); litPads.Add(index); lastHit = Environment.TickCount64; }
+    void StopSounds() { board.Soundboard.StopAll(); litPads.Clear(); }
+
+    /// <summary>A pad that was hit stays lit, and swells with the sound, until the soundboard has gone quiet.</summary>
+    void ShowPads()
+    {
+        float level = MathF.Sqrt(Math.Min(1, board.Soundboard.Peak));
+        if (level < 0.02f && Environment.TickCount64 - lastHit > 400) litPads.Clear();
+        for (int i = 0; i < padButtons.Count; i++)
+        {
+            var b = padButtons[i];
+            bool lit = litPads.Contains(i);
+            if (lit && Math.Abs(b.Level - level) > 0.02f) { b.Level = level; b.Invalidate(); }
+            b.SetLit(lit);
+        }
+    }
+
+    protected override bool ShowWithoutActivation => headless && !demo;   // a test's window must not take the keyboard from a game
+
+    void ShowWindow()
+    {
+        Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    /// <summary>The close button hides the window: the cables keep carrying sound until Exit is chosen from the tray icon.</summary>
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (tray != null && !exiting && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            Hide();
+            if (!toldAboutTray)
+                tray.ShowBalloonTip(4000, "Switchboard is still running", "Your cables keep working. To stop it, right-click this icon and choose Exit.", ToolTipIcon.Info);
+            toldAboutTray = true;
+        }
+        base.OnFormClosing(e);
     }
 
     /// <summary>Reads the devices and the sounds folder again (after plugging in a headset, or adding a sound file).</summary>
     void Rebuild()
     {
+        if (headless) return;
+        dragFrom = knobNode = null;
         board.Dispose();
         board = new Board(Board.DefaultDir, live: true);
         BuildPads();
         canvas.Invalidate();
     }
 
+    /// <summary>Once a second: if the command line (or anything else) changed the saved board, load it.</summary>
+    void ReloadIfChangedOutside()
+    {
+        if (headless || ++ticks % 30 != 0 || dragFrom != null || knobNode != null) return;
+        try
+        {
+            var written = File.GetLastWriteTimeUtc(board.FilePath);
+            if (written == fileSeen) return;
+            if (File.ReadAllText(board.FilePath) != board.SavedText) Rebuild();
+            fileSeen = written;
+        }
+        catch (IOException) { }   // being written this instant: look again in a second
+    }
+
     void BuildPads()
     {
         pads.Controls.Clear();
+        padButtons.Clear(); litPads.Clear();
         for (int i = 0; i < board.Sounds.Length; i++)
         {
             int index = i;
             string name = Path.GetFileNameWithoutExtension(board.Sounds[i]);
-            var b = new Button { Text = name, AutoSize = true, MinimumSize = new Size(Px(110), Px(40)) };
-            b.Click += (_, _) => board.Play(index);
+            if (name.StartsWith($"{i + 1} ")) name = name[(i + 1).ToString().Length..].Trim();   // the number is on the pad already
+            var b = new SkinButton { Kind = Kind.Pad, Text = name, Glyph = (i + 1).ToString(), Keys = i < 9 ? $"Ctrl+Alt+{i + 1}" : "click only", AutoSize = true, Margin = new Padding(0, 0, Px(8), 0) };
+            b.Click += (_, _) => PlayPad(index);
             pads.Controls.Add(b);
+            padButtons.Add(b);
         }
+        var stop = new SkinButton { Kind = Kind.StopPad, Text = "Stop", Keys = "Ctrl+Alt+0", AutoSize = true };
+        stop.Click += (_, _) => StopSounds();
+        pads.Controls.Add(stop);
         bool cable = board.Engine.Nodes.Any(n => !n.HasOut && n.Title.Contains("cable", StringComparison.OrdinalIgnoreCase));
-        hint.Text = "Drag from the jack on a box's right edge onto another box. Pull a plug off a left jack to move or remove it. "
-            + "Ctrl+Alt+1..9 plays the first nine sounds."
-            + (cable ? "" : "   No virtual cable found: see the README to send sound into a game's microphone.");
+        // The keys themselves are drawn as keycaps on the strip. Words appear here only when something is wrong.
+        hint.Text = (cable || demo ? "" : "No virtual cable found: see the README.")
+            + (keysTaken ? "  Another program uses some of the Ctrl+Alt keys: those will not work here." : "");
+        StyleButtons();
+        ShowMicState();
     }
 
-    // ---- sound effect hotkeys: Ctrl+Alt+1..9, so a sound can be fired from inside a game ----
+    // ---- hotkeys that work from inside a game: Ctrl+Alt+1..9 sounds, Ctrl+Alt+0 stop, Ctrl+Alt+M microphones ----
 
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint key);
 
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        for (int i = 0; i < 9; i++) RegisterHotKey(Handle, i, 0x1 | 0x2, (uint)Keys.D1 + (uint)i);   // Alt | Ctrl
+        if (headless) return;
+        bool all = true;
+        for (int i = 0; i < 9; i++) all &= RegisterHotKey(Handle, i, 0x1 | 0x2, (uint)Keys.D1 + (uint)i);   // Alt | Ctrl
+        all &= RegisterHotKey(Handle, 9, 0x1 | 0x2, (uint)Keys.D0);
+        all &= RegisterHotKey(Handle, 10, 0x1 | 0x2, (uint)Keys.M);
+        if (!all) { keysTaken = true; BuildPads(); }
     }
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == 0x0312) board.Play((int)m.WParam);   // WM_HOTKEY
+        if (m.Msg == 0x0312)   // WM_HOTKEY
+        {
+            int id = (int)m.WParam;
+            if (id < 9) PlayPad(id); else if (id == 9) StopSounds(); else ToggleMics();
+        }
         base.WndProc(ref m);
     }
 
@@ -118,175 +257,16 @@ sealed class MainForm : Form
             if (!hasSound && !split) { split = true; if (menu.Items.Count > 0) menu.Items.Add(new ToolStripSeparator()); }
             menu.Items.Add(name + (hasSound ? "   (has sound)" : ""), null, (_, _) => { board.AddApp(name); canvas.Invalidate(); });
         }
+        menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
         menu.Show(anchor, new Point(0, anchor.Height));
     }
 
-    // ---- layout ----
-
-    static int Column(Node n) => !n.HasIn ? 0 : !n.HasOut ? 2 : 1;
-
-    void LayoutNodes()
-    {
-        rects.Clear();
-        int w = Px(250), gap = Px(10), top = Px(36);
-        int[] x = [Px(20), (canvas.Width - w) / 2, canvas.Width - w - Px(20)];
-        int[] y = [top, top, top];
-        foreach (var n in board.Engine.Nodes)
-        {
-            int c = Column(n), h = Px(n.KnobText != null ? 74 : 52);
-            rects[n] = new Rectangle(x[c], y[c], w, h);
-            y[c] += h + gap;
-        }
-    }
-
-    static Point OutJack(Rectangle r) => new(r.Right, r.Top + r.Height / 2);
-    static Point InJack(Rectangle r) => new(r.Left, r.Top + r.Height / 2);
-    Rectangle Slider(Rectangle r) => new(r.Left + Px(16), r.Top + Px(44), r.Width - Px(32), Px(12));
-    bool Near(Point a, Point b) => Math.Abs(a.X - b.X) < Px(16) && Math.Abs(a.Y - b.Y) < Px(16);
-
-    // ---- drawing ----
-
-    void Draw(Graphics g)
-    {
-        LayoutNodes();
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        float s = S;
-        var cables = board.Engine.Cables;
-
-        using var head = new SolidBrush(Color.FromArgb(120, 128, 140));
-        using var box = new SolidBrush(Color.FromArgb(44, 48, 58));
-        using var edge = new Pen(Color.FromArgb(80, 86, 100), s);
-        using var grey = new SolidBrush(Color.FromArgb(150, 156, 168));
-        using var bad = new SolidBrush(Color.FromArgb(255, 120, 110));
-        using var meter = new SolidBrush(Color.FromArgb(111, 207, 151));
-        using var track = new SolidBrush(Color.FromArgb(28, 30, 36));
-        using var knob = new SolidBrush(Color.FromArgb(86, 204, 242));
-        using var line = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-
-        string[] heads = ["SOURCES", "PEDALS", "OUTPUTS"];
-        int w = Px(250);
-        int[] hx = [Px(20), (canvas.Width - w) / 2, canvas.Width - w - Px(20)];
-        for (int i = 0; i < 3; i++) g.DrawString(heads[i], Font, head, hx[i], Px(12));
-
-        foreach (var (n, r) in rects)
-        {
-            using (var path = Rounded(r, Px(8))) { g.FillPath(box, path); g.DrawPath(edge, path); }
-            var text = new RectangleF(r.Left + Px(16), r.Top + Px(6), r.Width - Px(32), Font.Height);
-            g.DrawString(n.Title, Font, Brushes.White, text, line);
-            text.Y += Font.Height;
-            string? error = n.Error;
-            g.DrawString(error ?? n.KnobText ?? n.Sub, Font, error != null ? bad : grey, text, line);
-            if (n.KnobText != null)
-            {
-                var sl = Slider(r);
-                g.FillRectangle(track, sl);
-                g.FillRectangle(knob, sl.Left, sl.Top, (int)(sl.Width * n.Value), sl.Height);
-            }
-            float level = Math.Min(1, MathF.Sqrt(n.Peak));   // square root: quiet sound still shows
-            g.FillRectangle(meter, r.Left + Px(16), r.Bottom - Px(8), (r.Width - Px(32)) * level, Px(3));
-        }
-
-        for (int i = 0; i < cables.Length; i++)
-            if (rects.TryGetValue(cables[i].From, out var a) && rects.TryGetValue(cables[i].To, out var b))
-                DrawCable(g, OutJack(a), InJack(b), CableColors[i % CableColors.Length]);
-        if (dragFrom != null && rects.TryGetValue(dragFrom, out var from))
-            DrawCable(g, OutJack(from), mouse, Color.White);
-
-        using var hole = new SolidBrush(Color.FromArgb(12, 12, 14));
-        using var ring = new Pen(Color.FromArgb(190, 196, 208), 2 * s);
-        foreach (var (n, r) in rects)
-        {
-            if (n.HasIn) Jack(InJack(r));
-            if (n.HasOut) Jack(OutJack(r));
-        }
-        void Jack(Point p)
-        {
-            int rad = Px(7);
-            g.FillEllipse(hole, p.X - rad, p.Y - rad, rad * 2, rad * 2);
-            g.DrawEllipse(ring, p.X - rad, p.Y - rad, rad * 2, rad * 2);
-        }
-    }
-
-    void DrawCable(Graphics g, Point a, Point b, Color color)
-    {
-        float bend = Math.Max(Px(60), Math.Abs(b.X - a.X) / 2f), sag = Px(40);
-        using var shadow = new Pen(Color.FromArgb(90, 0, 0, 0), 7 * S) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        using var pen = new Pen(color, 4 * S) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        PointF c1 = new(a.X + bend, a.Y + sag), c2 = new(b.X - bend, b.Y + sag);
-        g.DrawBezier(shadow, a, c1, c2, b);
-        g.DrawBezier(pen, a, c1, c2, b);
-    }
-
-    static GraphicsPath Rounded(Rectangle r, int d)
-    {
-        var p = new GraphicsPath();
-        p.AddArc(r.Left, r.Top, d * 2, d * 2, 180, 90);
-        p.AddArc(r.Right - d * 2, r.Top, d * 2, d * 2, 270, 90);
-        p.AddArc(r.Right - d * 2, r.Bottom - d * 2, d * 2, d * 2, 0, 90);
-        p.AddArc(r.Left, r.Bottom - d * 2, d * 2, d * 2, 90, 90);
-        p.CloseFigure();
-        return p;
-    }
-
-    // ---- mouse: drag cables, turn knobs, right-click for the box menu ----
-
-    void OnDown(object? sender, MouseEventArgs e)
-    {
-        mouse = e.Location;
-        if (e.Button == MouseButtons.Right)
-        {
-            var hit = rects.FirstOrDefault(p => p.Value.Contains(e.Location)).Key;
-            if (hit != null) ShowNodeMenu(hit, e.Location);
-            return;
-        }
-        if (e.Button != MouseButtons.Left) return;
-        foreach (var (n, r) in rects)
-        {
-            if (n.HasOut && Near(e.Location, OutJack(r))) { dragFrom = n; return; }
-            if (n.HasIn && Near(e.Location, InJack(r)))
-            {
-                // Pulling the plug: the newest cable into this jack comes off and follows the mouse.
-                var c = board.Engine.Cables.LastOrDefault(c => c.To == n);
-                if (c != null) { board.Disconnect(c); dragFrom = c.From; }
-                return;
-            }
-            if (n.KnobText != null && Rectangle.Inflate(Slider(r), 0, Px(6)).Contains(e.Location)) { knobNode = n; TurnKnob(e.X); return; }
-        }
-    }
-
-    void OnMove(object? sender, MouseEventArgs e)
-    {
-        mouse = e.Location;
-        if (knobNode != null) TurnKnob(e.X);
-        if (dragFrom != null) canvas.Invalidate();
-    }
-
-    void OnUp(object? sender, MouseEventArgs e)
-    {
-        if (dragFrom != null)
-        {
-            var target = rects.FirstOrDefault(p => p.Key.HasIn && Rectangle.Inflate(p.Value, Px(16), 0).Contains(e.Location)).Key;
-            if (target != null) board.Connect(dragFrom, target);
-            dragFrom = null;
-        }
-        if (knobNode != null) { board.SaveKnobs(); knobNode = null; }
-        canvas.Invalidate();
-    }
-
-    void TurnKnob(int x)
-    {
-        var sl = Slider(rects[knobNode!]);
-        knobNode!.Value = Math.Clamp((x - sl.Left) / (float)sl.Width, 0, 1);
-    }
-
-    void ShowNodeMenu(Node n, Point at)
+    void ShowPedalMenu(Button anchor)
     {
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Unplug every cable", null, (_, _) =>
-        {
-            foreach (var c in board.Engine.Cables.Where(c => c.From == n || c.To == n)) board.Disconnect(c);
-        });
-        if (n is AppSource { ProcessName: not null }) menu.Items.Add("Remove this app", null, (_, _) => board.RemoveApp(n));
-        menu.Show(canvas, at);
+        foreach (var (kind, name) in Board.PedalKinds)
+            menu.Items.Add(name, null, (_, _) => { board.AddPedal(kind); canvas.Invalidate(); });
+        menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
+        menu.Show(anchor, new Point(0, anchor.Height));
     }
 }

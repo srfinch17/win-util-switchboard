@@ -7,7 +7,30 @@ namespace WinUtilSwitchboard;
 
 static class Audio
 {
+    /// <summary>Windows names a device "Headphones (Some Headset)". The first part is the box's title, the second its small line.</summary>
+    public static (string Title, string Sub) Split(string friendlyName)
+    {
+        int at = friendlyName.IndexOf(" (");
+        return at > 0 && friendlyName.EndsWith(')') ? (friendlyName[..at], friendlyName[(at + 2)..^1]) : (friendlyName, "");
+    }
+
     public static readonly WaveFormat Format = WaveFormat.CreateIeeeFloatWaveFormat(Engine.Rate, 2);
+
+    /// <summary>
+    /// Stretches or squeezes stereo sound from one count of frames to another by straight-line blending. Used one frame
+    /// per block (0.2%, not audible) so that each side of a device follows that device's clock: no two clocks agree.
+    /// </summary>
+    public static void Fit(float[] from, int fromFrames, float[] to, int toFrames)
+    {
+        if (fromFrames == toFrames) { Array.Copy(from, to, toFrames * 2); return; }
+        for (int i = 0; i < toFrames; i++)
+        {
+            float at = i * (fromFrames - 1f) / (toFrames - 1), mix = at - (int)at;
+            int a = (int)at * 2, z = Math.Min(a + 2, fromFrames * 2 - 2);
+            to[i * 2] = from[a] + (from[z] - from[a]) * mix;
+            to[i * 2 + 1] = from[a + 1] + (from[z + 1] - from[a + 1]) * mix;
+        }
+    }
 
     public static ISampleProvider To48kStereo(ISampleProvider s)
     {
@@ -42,6 +65,7 @@ sealed class Soundboard : Node
     public override bool HasIn => false;
 
     public void Play(float[] data) { lock (voices) voices.Add((data, 0)); }
+    public void StopAll() { lock (voices) voices.Clear(); }
 
     public override void Process(float[] input, float[] output)
     {
@@ -76,6 +100,8 @@ abstract class BufferedSource : Node
     protected volatile BufferedWaveProvider? buf;
     ISampleProvider? chain;
     bool primed;
+    readonly float[] taken = new float[Engine.BlockSamples + 2];
+    public int RanDry, Backlogs;   // times the device delivered too late, and times we fell far behind it: --run prints them
     public override bool HasIn => false;
 
     protected void SetFormat(WaveFormat f)
@@ -93,10 +119,14 @@ abstract class BufferedSource : Node
         var b = buf; var c = chain;
         if (b == null || c == null) return;
         double ms = b.BufferedDuration.TotalMilliseconds;
-        if (!primed) { if (ms < 40) return; primed = true; }
-        // shortcut: clocks drift, so when the cushion grows past 200 ms it is dropped (one click, roughly every 15+ minutes); upgrade to a drift-correcting resampler if that is audible.
-        if (ms > 200) { b.ClearBuffer(); primed = false; return; }
-        if (c.Read(output, 0, output.Length) < output.Length) primed = false;   // ran dry: rebuild the cushion
+        if (!primed) { if (ms < 60) return; primed = true; }
+        if (ms > 200) { b.ClearBuffer(); primed = false; Backlogs++; return; }   // we stalled: drop the backlog instead of playing it late
+        // The cushion slowly drains or fills as the clocks drift. Follow the device: when it runs low take one frame
+        // less than a block and stretch it, when it runs high take one more and squeeze it.
+        int frames = Engine.BlockFrames + (ms < 40 ? -1 : ms > 90 ? 1 : 0), want = frames * 2;
+        int got = c.Read(taken, 0, want);
+        if (got < want) { Array.Clear(taken, got, want - got); primed = false; RanDry++; }   // ran dry: rebuild the cushion
+        Audio.Fit(taken, frames, output, Engine.BlockFrames);
     }
 }
 
@@ -104,7 +134,7 @@ sealed class MicSource : BufferedSource
 {
     readonly MMDevice dev;
     WasapiCapture? cap;
-    public MicSource(MMDevice d) { dev = d; Id = "mic:" + d.ID; Title = d.FriendlyName; Sub = "microphone / input"; }
+    public MicSource(MMDevice d) { dev = d; Id = "mic:" + d.ID; (Title, Sub) = Audio.Split(d.FriendlyName); }
 
     public override void SetActive(bool on)
     {
@@ -115,6 +145,7 @@ sealed class MicSource : BufferedSource
                 cap = new WasapiCapture(dev, true, 20);
                 SetFormat(cap.WaveFormat);
                 cap.DataAvailable += (_, e) => buf?.AddSamples(e.Buffer, 0, e.BytesRecorded);
+                cap.RecordingStopped += (_, e) => { if (e.Exception != null) Error = "stopped (unplugged?): press Rescan"; };
                 cap.StartRecording();
                 Error = null;
             }
@@ -213,16 +244,90 @@ sealed class AppSource : BufferedSource
     static DateTime StartedAt(System.Diagnostics.Process p) { try { return p.StartTime; } catch { return DateTime.MaxValue; } }
 }
 
+/// <summary>An output that writes what is plugged in to a wav file: one file per plug-in, so you can hear what your friends hear.</summary>
+sealed class Recorder : Node
+{
+    public const int MaxMinutes = 10;   // a forgotten cable must not fill the disk
+    public readonly string Dir;
+    internal long MaxSamples = (long)MaxMinutes * 60 * Engine.Rate * 2;
+    WaveFileWriter? writer;
+    long written;
+    bool full;   // stopped at the limit: stays stopped until the cable is pulled, whatever else changes on the board
+
+    public Recorder(string dir) { Dir = dir; Id = "recorder"; Title = "Recorder"; Sub = Idle; }
+    const string Idle = "plug in to record a wav file";
+    public override bool HasOut => false;
+
+    public override void SetActive(bool on)
+    {
+        lock (this)
+        {
+            if (on && writer == null && !full)
+            {
+                try
+                {
+                    Directory.CreateDirectory(Dir);
+                    string name = DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss"), path = Path.Combine(Dir, name + ".wav");
+                    for (int i = 2; File.Exists(path); i++) path = Path.Combine(Dir, $"{name} ({i}).wav");   // two plug-ins in one second
+                    writer = new WaveFileWriter(path, new WaveFormat(Engine.Rate, 16, 2));
+                    written = 0; Error = null;
+                    Sub = "recording " + Path.GetFileName(path);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Error = e.Message; }
+            }
+            else if (!on) { Close(); full = false; Error = null; }
+        }
+    }
+
+    void Close() { writer?.Dispose(); writer = null; Sub = Idle; }
+
+    public override void Process(float[] input, float[] output)
+    {
+        lock (this)
+        {
+            if (writer == null) return;
+            writer.WriteSamples(input, 0, input.Length);
+            written += input.Length;
+            if (written >= MaxSamples) { Close(); full = true; Error = $"stopped at {MaxMinutes} minutes: pull the plug and plug in again"; }
+        }
+    }
+}
+
+/// <summary>
+/// The cushion of sound between the engine and one output device. The device takes sound at its own pace, so the
+/// cushion is steered: one frame more per block when it runs low, one less when it runs high.
+/// </summary>
+sealed class OutCushion
+{
+    public readonly BufferedWaveProvider Wave = new(Audio.Format) { BufferDuration = TimeSpan.FromSeconds(1), DiscardOnBufferOverflow = true, ReadFully = true };
+    public double LowMs = double.MaxValue, HighMs;   // the smallest and largest cushion seen, for --run
+    public int RanDry;                               // times the device found nothing to play (the first fill counts as one)
+    readonly float[] fitted = new float[Engine.BlockSamples + 2];
+    readonly byte[] bytes = new byte[(Engine.BlockSamples + 2) * 4];
+    static readonly byte[] Silence = new byte[Engine.Rate * 8 * 40 / 1000];   // 40 ms
+
+    public void Write(float[] block)
+    {
+        double ms = Wave.BufferedDuration.TotalMilliseconds;
+        if (Wave.BufferedBytes == 0) { Wave.AddSamples(Silence, 0, Silence.Length); RanDry++; ms = 40; }
+        else { LowMs = Math.Min(LowMs, ms); HighMs = Math.Max(HighMs, ms); }
+        if (ms > 250) return;   // far behind (the PC stalled badly): drop a block to catch up at once
+        int frames = Engine.BlockFrames + (ms < 40 ? 1 : ms > 80 ? -1 : 0);   // 40 ms kept in hand rides out a short freeze of the PC
+        Audio.Fit(block, Engine.BlockFrames, fitted, frames);
+        Buffer.BlockCopy(fitted, 0, bytes, 0, frames * 8);
+        Wave.AddSamples(bytes, 0, frames * 8);
+    }
+}
+
 /// <summary>A speaker, headset or virtual cable. Everything plugged into it is mixed and played.</summary>
 sealed class DeviceSink : Node
 {
     readonly MMDevice dev;
     WasapiOut? wo;
-    volatile BufferedWaveProvider? buf;
-    readonly byte[] bytes = new byte[Engine.BlockSamples * 4];
-    static readonly byte[] Cushion = new byte[Engine.Rate * 8 * 40 / 1000];   // 40 ms of silence
+    volatile OutCushion? cushion;
+    public OutCushion? Cushion => cushion;
 
-    public DeviceSink(MMDevice d) { dev = d; Id = "out:" + d.ID; Title = d.FriendlyName; Sub = "output"; }
+    public DeviceSink(MMDevice d) { dev = d; Id = "out:" + d.ID; (Title, Sub) = Audio.Split(d.FriendlyName); }
     public override bool HasOut => false;
 
     public override void SetActive(bool on)
@@ -231,31 +336,23 @@ sealed class DeviceSink : Node
         {
             try
             {
-                var b = new BufferedWaveProvider(Audio.Format) { BufferDuration = TimeSpan.FromSeconds(1), DiscardOnBufferOverflow = true, ReadFully = true };
+                var c = new OutCushion();
                 wo = new WasapiOut(dev, AudioClientShareMode.Shared, true, 50);
-                wo.Init(b);
+                wo.PlaybackStopped += (_, e) => { if (e.Exception != null) Error = "stopped (unplugged?): press Rescan"; };
+                wo.Init(c.Wave);
                 wo.Play();
-                buf = b;
+                cushion = c;
                 Error = null;
             }
             catch (Exception e) { Error = e.Message; wo?.Dispose(); wo = null; }
         }
         else if (!on && wo != null)
         {
-            buf = null;
+            cushion = null;
             try { wo.Dispose(); } catch { }
             wo = null;
         }
     }
 
-    public override void Process(float[] input, float[] output)
-    {
-        var b = buf;
-        if (b == null) return;
-        for (int i = 0; i < input.Length; i++) input[i] = Math.Clamp(input[i], -1f, 1f);
-        Buffer.BlockCopy(input, 0, bytes, 0, bytes.Length);
-        if (b.BufferedBytes == 0) b.AddSamples(Cushion, 0, Cushion.Length);
-        if (b.BufferedDuration.TotalMilliseconds > 250) return;   // device is slower than us: drop a block to stay current
-        b.AddSamples(bytes, 0, bytes.Length);
-    }
+    public override void Process(float[] input, float[] output) => cushion?.Write(input);
 }
