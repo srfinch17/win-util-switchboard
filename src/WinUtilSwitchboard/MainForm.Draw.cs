@@ -155,6 +155,82 @@ sealed partial class MainForm
         : n.Id.StartsWith("out:") ? "games hear this as a mic"
         : n.Id.StartsWith("mic:") ? "what went into the cable" : null;
 
+    /// <summary>Follows the cables from a box to where they end: forward to the outputs, or back to the sources.</summary>
+    internal List<Node> Ends(Node n, bool forward)
+    {
+        var seen = new HashSet<Node> { n }; var todo = new Queue<Node>([n]); var ends = new List<Node>();
+        while (todo.TryDequeue(out var at))
+            foreach (var c in board.Engine.Cables)
+            {
+                var (here, next) = forward ? (c.From, c.To) : (c.To, c.From);
+                if (here != at || !seen.Add(next)) continue;
+                if (forward ? !next.HasOut : !next.HasIn) ends.Add(next); else todo.Enqueue(next);
+            }
+        return ends;
+    }
+
+    /// <summary>Why a box that has a cable will still not be heard, in a few words for its small line. Null when its sound arrives somewhere.</summary>
+    internal string? DeadEnd(Node n)
+    {
+        if (!n.HasOut) return null;   // an output is where sound arrives
+        var cables = board.Engine.Cables;
+        bool fed = cables.Any(c => c.To == n), sends = cables.Any(c => c.From == n);
+        if (!fed && !sends) return null;   // not in use: nothing to warn about
+        var to = Ends(n, true);
+        if (to.Count == 0) return sends ? "stops at a dead-end pedal" : "goes nowhere yet";
+        if (to.All(Blocked)) return to.Any(x => x.Error != null) ? "output is not working" : "output is muted";
+        if (!n.HasIn) return null;
+        var from = Ends(n, false);
+        return from.Count == 0 ? "nothing plugged in" : from.All(Blocked) ? "its source is silent" : null;
+    }
+
+    /// <summary>A muted source or output passes nothing, and neither does a box whose device or app has stopped. A pedal switched off still passes sound.</summary>
+    static bool Blocked(Node n) => n.Error != null || (n.Muted && !(n.HasIn && n.HasOut));
+
+    static string Names(IEnumerable<Node> list) =>
+        string.Join(", ", list.Select(x => x.Title + (x.Error != null ? " (not working)" : Blocked(x) ? " (muted)" : "")));
+
+    /// <summary>The definite answer for the hint on a box: where its sound is heard, or what an output is getting.</summary>
+    internal string Route(Node n)
+    {
+        if (n.Error != null) return "Not working: " + n.Error + ".";
+        if (Blocked(n)) return n.HasOut ? "Muted: heard nowhere until its lamp is clicked." : "Muted: plays nothing until its lamp is clicked.";
+        var from = Ends(n, false);
+        string feed = from.Count == 0 ? "Nothing is plugged into it yet." : (from.All(Blocked) ? "Gets nothing: " : "Gets sound from: ") + Names(from) + ".";
+        if (!n.HasOut) return feed;
+        if (n.HasIn && from.All(Blocked)) return feed + " So it sends nothing on.";
+        var to = Ends(n, true);
+        if (to.Count == 0) return "Not heard anywhere yet: no cable leads from here to a box on the right.";
+        var live = to.Where(x => !Blocked(x)).ToList(); var dead = to.Where(Blocked).ToList();
+        return (live.Count > 0 ? "Heard at: " + Names(live) + "." : "Not heard anywhere.") + (dead.Count > 0 ? " Not at: " + Names(dead) + "." : "");
+    }
+
+    // shortcut: the icon is read from the running app and kept for this run only, so a closed app shows the plain picture; save it beside board.json if that bothers him.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (Bitmap? Icon, long Tried)> appIcons = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The icon of a running program if it is known yet, else null. Called while painting, so the looking is done on another thread.</summary>
+    internal static Bitmap? IconOf(string process)
+    {
+        if (appIcons.TryGetValue(process, out var had) && (had.Icon != null || Environment.TickCount64 - had.Tried < 5000)) return had.Icon;
+        appIcons[process] = (null, Environment.TickCount64);   // asked: do not ask again for five seconds
+        Task.Run(() => { if (FindIcon(process) is { } found) appIcons[process] = (found, Environment.TickCount64); });
+        return null;
+    }
+
+    /// <summary>Reads the icon from the program's file. Null when it is not running or Windows will not say where it lives.</summary>
+    internal static Bitmap? FindIcon(string process)
+    {
+        Bitmap? found = null;
+        foreach (var p in System.Diagnostics.Process.GetProcessesByName(process))
+            using (p)
+                try
+                {
+                    if (found == null && p.MainModule?.FileName is { } path) { using var icon = Icon.ExtractAssociatedIcon(path); found = icon?.ToBitmap(); }
+                }
+                catch (Exception) { }   // a protected program, one that just closed, a file that cannot be read: no icon is not worth a failure
+        return found;
+    }
+
     // "+7 semitones" and "90 Hz" say nothing to a newcomer: what each pedal does to the sound, in plain words.
     static readonly Dictionary<string, string> KindDoes = new()
     {
@@ -180,9 +256,10 @@ sealed partial class MainForm
                 return n.HasIn && n.HasOut ? "Click to switch this pedal off or on. Off, the sound passes through unchanged." : "Click to mute or unmute this box.";
             if (n.KnobText != null && KnobRect(r).Contains(p)) return "Drag up or right to turn it up. Drag down or left to turn it down.";
             if (!r.Contains(p)) continue;
-            return Plain(n) != null && n.Id.StartsWith("out:") ? "Plug your microphone and your sounds in here. Then, in the game, choose CABLE Output as the microphone."
+            string what = Plain(n) != null && n.Id.StartsWith("out:") ? "Plug your microphone and your sounds in here. Then, in the game, choose CABLE Output as the microphone."
                 : n.Id == "system" ? "Every app at once. In a game that is the game's own sound and your team's voices too. For music alone, use Add app sound."
                 : (PedalKind(n) is { } kind && KindDoes.TryGetValue(kind, out var does) ? does + " " : "") + "Right-click for more.";
+            return what + "\n" + Route(n);
         }
         return CableAt(p) != null ? "Drag to bend this cable. Right-click to name it, change its look or unplug it." : null;
     }
@@ -637,6 +714,21 @@ sealed partial class MainForm
             float rad = 14 * s;
             using var well = new SolidBrush(t.Well);
             g.FillEllipse(well, mid.X - rad, mid.Y - rad, rad * 2, rad * 2);
+            if (n is AppSource { ProcessName: { } app } && IconOf(app) is { } picture)
+            {
+                // an added app wears its own icon: he knows those at a glance. Faded when the box is muted.
+                float side = 20 * s;
+                using var fade = new System.Drawing.Imaging.ImageAttributes();
+                fade.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = off ? 0.35f : 1f });
+                var old = g.InterpolationMode; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(picture, new Rectangle((int)(mid.X - side / 2), (int)(mid.Y - side / 2), (int)side, (int)side), 0, 0, picture.Width, picture.Height, GraphicsUnit.Pixel, fade);
+                g.InterpolationMode = old;
+                // the ring still glows in the colour of the sound, brighter when louder, as on every other box
+                using var glow = new Pen(Themes.Alpha(Ink(off, sig, colour, level), 0.55f + 0.45f * level), 1.5f * s);
+                g.DrawEllipse(glow, mid.X - rad, mid.Y - rad, rad * 2, rad * 2);
+            }
+            else
+            {
             // the picture lights up in the colour of the sound in the box, brighter when it is louder
             Color ink = Ink(off, sig, colour, level);
             using var inkBrush = new SolidBrush(ink);
@@ -644,6 +736,7 @@ sealed partial class MainForm
             using var centre = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
             g.DrawEllipse(ring, mid.X - rad, mid.Y - rad, rad * 2, rad * 2);
             g.DrawString(Glyph(n), iconFace, inkBrush, new RectangleF(mid.X - rad, mid.Y - rad + s, rad * 2, rad * 2), centre);
+            }
         }
 
         using (var textBrush = new SolidBrush(text))
@@ -668,8 +761,9 @@ sealed partial class MainForm
             where.Width = r.Width - Px(56) - Px(pedal ? 66 : 36);
             where.Height = face.Height;
             string? error = n.Error;
-            string? offText = !off ? null : n.HasIn && n.HasOut ? "off: sound passes through" : "muted";
-            g.DrawString(error ?? offText ?? n.KnobText ?? Plain(n) ?? n.Sub, face, error != null ? badBrush : off ? warnBrush : dimBrush, where, line);
+            string? offText = !off ? null : n.HasIn && n.HasOut ? "off: passes through" : "muted";
+            string? stuck = n == knobNode ? null : DeadEnd(n);   // while its knob is being turned, the number matters more
+            g.DrawString(error ?? offText ?? stuck ?? n.KnobText ?? Plain(n) ?? n.Sub, face, error != null ? badBrush : off || stuck != null ? warnBrush : dimBrush, where, line);
         }
 
         // the little screen: the wave that is inside the box right now

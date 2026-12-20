@@ -395,6 +395,44 @@ public class SimTests
         foreach (var n in pc.Board.Engine.Nodes.Where(n => !n.Id.StartsWith("mic:") && !n.Id.StartsWith("out:")))
             Assert.IsTrue((n.KnobText ?? n.Sub).Length <= 26, $"{n.Title}: \"{n.Sub}\" is too long to show whole");
         StringAssert.Contains(MainForm.HelpText, "choose CABLE Output as the microphone");
+
+        // "Will this be heard?" A cable into a pedal that leads nowhere is the trap: both ends must say so.
+        Node changer = pc["Voice changer"];
+        Assert.IsNull(form.DeadEnd(changer), "a pedal nobody uses is not a problem");
+        pc.Plug("Headset microphone", "Voice changer");
+        Assert.AreEqual("goes nowhere yet", form.DeadEnd(changer));
+        Assert.AreEqual("stops at a dead-end pedal", form.DeadEnd(mic));
+        StringAssert.Contains(form.Route(mic), "Not heard anywhere yet");
+        Shoot(form, "newcomer, a cable that goes nowhere");
+        pc.Plug("Voice changer", "CABLE Input");
+        Assert.IsNull(form.DeadEnd(changer)); Assert.IsNull(form.DeadEnd(mic));
+        Assert.AreEqual("Heard at: CABLE Input.", form.Route(mic));
+        Assert.AreEqual("Gets sound from: Headset microphone.", form.Route(cable));
+        pc.Plug("Volume", "CABLE Input");
+        Assert.AreEqual("nothing plugged in", form.DeadEnd(volume), "a pedal with a way out and nothing coming in");
+        foreach (string words in new[] { "goes nowhere yet", "stops at a dead-end pedal", "nothing plugged in", "output is muted", "output is not working", "its source is silent" }) Assert.IsTrue(words.Length <= 26);
+
+        StringAssert.Contains(form.Route(volume), "sends nothing on", "a cable out of a pedal with nothing coming in carries nothing");
+
+        // A cable all the way across is not enough: a muted output, or a muted source, still means silence. The hint must not say "heard".
+        pc.Board.SetMuted(cable, true);
+        Assert.AreEqual("output is muted", form.DeadEnd(mic));
+        Assert.AreEqual("Not heard anywhere. Not at: CABLE Input (muted).", form.Route(mic));
+        StringAssert.Contains(form.Route(cable), "Muted: plays nothing");
+        pc.Board.SetMuted(cable, false);
+        pc.Board.SetMuted(mic, true);
+        Assert.AreEqual("its source is silent", form.DeadEnd(changer));
+        Assert.AreEqual("Gets nothing: Headset microphone (muted).", form.Route(cable));
+        StringAssert.Contains(form.Route(mic), "Muted: heard nowhere");
+        pc.Board.SetMuted(mic, false);
+        mic.Error = "stopped (unplugged?): press Rescan";
+        StringAssert.Contains(form.Route(cable), "Headset microphone (not working)");
+        StringAssert.Contains(form.Route(mic), "Not working");
+        mic.Error = null;
+        Assert.AreEqual("Heard at: CABLE Input.", form.Route(mic), "and back to heard when nothing is in the way");
+
+        Assert.IsNotNull(MainForm.FindIcon(System.Diagnostics.Process.GetCurrentProcess().ProcessName), "a running program has an icon");
+        Assert.IsNull(MainForm.FindIcon("no-such-program-as-this"), "a program that is not running has none, and asking is safe");
     }
 
     [STATestMethod]

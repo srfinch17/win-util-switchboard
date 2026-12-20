@@ -59,6 +59,14 @@ Test tone         o     Echo
 - **Hold the mouse over anything on the board** (a jack, a lamp, a knob, a box, a cable) to read what it is for.
 - The two ends of a virtual cable have backwards names, so their boxes say it in plain words: **CABLE Input** reads
   "games hear this as a mic".
+- **Will it be heard?** Hold the mouse over a box: the hint ends with "Heard at: ..." and names every output its
+  sound reaches, or says it is not heard anywhere yet. An output's hint names the sources it is getting. A box whose
+  cable leads nowhere says so in amber on its small line: "goes nowhere yet" on a pedal with nothing plugged into its
+  right jack, "stops at a dead-end pedal" on the source feeding it, "nothing plugged in" on a pedal with a way out
+  and no sound coming in. A cable all the way across is not enough: a muted output, a muted source, a closed app or
+  an unplugged device also count as not heard ("output is muted", "output is not working", "its source is silent"),
+  and the hint names the box in the way. A pedal switched off still passes sound, so it does not count.
+- An app you added wears its own icon while the app is running.
 - **Add app sound** lists only apps that are open. Open the app first if it is not there.
 - **The bottom strip:** one pad for each sound. A pad lights while its sound plays. Right-click a pad for more.
 
