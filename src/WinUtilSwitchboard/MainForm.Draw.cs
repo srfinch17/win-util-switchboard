@@ -117,7 +117,7 @@ sealed partial class MainForm
     /// <summary>F2: one line about what is on screen, saved with the theme and window size it was said about.</summary>
     void TakeNote()
     {
-        using var ask = new Form { Text = $"Note about \"{theme.Name}\"", ClientSize = new Size(Px(520), Px(120)), FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false };
+        using var ask = new Form { Text = $"Note about \"{theme.Name}\"", Icon = Skin.AppIcon,ClientSize = new Size(Px(520), Px(120)), FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false };
         var box = new TextBox { Multiline = true, Dock = DockStyle.Fill };
         var ok = new Button { Text = "Save note", Dock = DockStyle.Bottom, Height = Px(32), DialogResult = DialogResult.OK };
         ask.Controls.Add(box); ask.Controls.Add(ok);
@@ -360,6 +360,78 @@ sealed partial class MainForm
         return (top, bottom, Readable(text, n.Muted ? 3 : 4.5), Readable(dim, 3));
     }
 
+    static string? PedalKind(Node n) => n.Id.Split(':') is ["pedal", var kind, ..] ? kind : null;
+
+    /// <summary>The paint a kind of pedal wears, when the theme does not give it one of its own.</summary>
+    static readonly Dictionary<string, Color> KindPaint = new()
+    {
+        ["volume"] = Themes.H("#F2C230"), ["pitch"] = Themes.H("#9B5DE5"), ["robot"] = Themes.H("#3CC466"), ["echo"] = Themes.H("#2F7FE0"),
+        ["fuzz"] = Themes.H("#E0482E"), ["wobble"] = Themes.H("#19B5A5"), ["phone"] = Themes.H("#9AA0AA"),
+    };
+
+    /// <summary>The colour of a pedal's cheek (the strip behind its knob), or null for a box that is not a pedal.</summary>
+    internal Color? Cheek(Node n)
+    {
+        if (PedalKind(n) is not { } kind) return null;
+        var (top, _, _, _) = Coat(n);
+        Color c = theme.Pedals != null && theme.Pedals.ContainsKey(kind) ? Themes.Blend(top, Color.Black, 0.28f)   // the whole box is already this kind's enamel
+            : Themes.Blend(top, KindPaint.GetValueOrDefault(kind, theme.Accent), n.Muted ? 0.22f : 0.5f);
+        return c;
+    }
+
+    /// <summary>Each kind of pedal has its own faceplate behind the knob: a tint and a pattern, so two pedals are told apart without reading.</summary>
+    void DrawCheek(Graphics g, Node n, Rectangle r, GraphicsPath box)
+    {
+        if (Cheek(n) is not { } paint) return;
+        float s = S;
+        var c = new Rectangle(r.Left, r.Top, Px(56), r.Height);
+        bool hud = theme.BoxLook == BoxLook.Hud;
+        var saved = g.Save();
+        g.SetClip(c); g.SetClip(box, CombineMode.Intersect);
+        using (var fill = new SolidBrush(hud ? Themes.Alpha(paint, n.Muted ? 0.25f : 0.5f) : paint)) g.FillRectangle(fill, c);
+        Color mark = Themes.Alpha(Themes.Luminance(paint) > 0.3 && !hud ? Color.Black : Color.White, n.Muted ? 0.1f : 0.2f);
+        using var pen = new Pen(mark, 1.5f * s);
+        using var dot = new SolidBrush(mark);
+        float mid = c.Top + c.Height / 2f;
+        switch (PedalKind(n))
+        {
+            case "volume":   // the slots of a fader
+                for (float y = c.Top + 4 * s; y < c.Bottom; y += 5 * s) g.DrawLine(pen, c.Left, y, c.Right, y);
+                break;
+            case "pitch":    // slanted stripes, climbing
+                pen.Width = 2.5f * s;
+                for (float x = -c.Height; x < c.Width; x += 8 * s) g.DrawLine(pen, c.Left + x, c.Bottom, c.Left + x + c.Height, c.Top);
+                break;
+            case "robot":    // a circuit board: a grid with a pad at every crossing
+                pen.Width = s;
+                for (float x = c.Left + 5 * s; x < c.Right; x += 9 * s) g.DrawLine(pen, x, c.Top, x, c.Bottom);
+                for (float y = c.Top + 4 * s; y < c.Bottom; y += 9 * s)
+                {
+                    g.DrawLine(pen, c.Left, y, c.Right, y);
+                    for (float x = c.Left + 5 * s; x < c.Right; x += 9 * s) g.FillRectangle(dot, x - 1.5f * s, y - 1.5f * s, 3 * s, 3 * s);
+                }
+                break;
+            case "echo":     // rings spreading from the edge
+                for (float rad = 9 * s; rad < c.Width + c.Height; rad += 8 * s) g.DrawEllipse(pen, c.Left - rad, mid - rad, rad * 2, rad * 2);
+                break;
+            case "fuzz":     // saw teeth
+                for (float y = c.Top + 5 * s; y < c.Bottom + 4 * s; y += 8 * s)
+                    g.DrawLines(pen, [.. Enumerable.Range(0, 16).Select(i => new PointF(c.Left + i * 4 * s, y - (i % 2) * 5 * s))]);
+                break;
+            case "wobble":   // slow waves
+                for (float y = c.Top + 5 * s; y < c.Bottom + 4 * s; y += 9 * s)
+                    g.DrawCurve(pen, [.. Enumerable.Range(0, 10).Select(i => new PointF(c.Left + i * 7 * s, y - (i % 2) * 5 * s))], 0.5f);
+                break;
+            case "phone":    // the holes of a mouthpiece
+                for (int row = 0; c.Top + (3 + row * 6) * s < c.Bottom; row++)
+                    for (float x = c.Left + (3 + row % 2 * 3) * s; x < c.Right; x += 6 * s) g.FillEllipse(dot, x - 1.4f * s, c.Top + (3 + row * 6) * s - 1.4f * s, 2.8f * s, 2.8f * s);
+                break;
+        }
+        using var seam = new Pen(Themes.Alpha(hud ? paint : Color.Black, hud ? 0.8f : 0.35f), s);
+        g.DrawLine(seam, c.Right - s / 2, c.Top, c.Right - s / 2, c.Bottom);
+        g.Restore(saved);
+    }
+
     void DrawBody(Graphics g, Node n, Rectangle r, bool dropTarget)
     {
         var t = theme; float s = S;
@@ -370,7 +442,7 @@ sealed partial class MainForm
             using var glass = new SolidBrush(Themes.Alpha(top, n.Muted ? 0.3f : 0.6f));
             using var thin = new Pen(Themes.Alpha(t.Edge, n.Muted ? 0.3f : 0.75f), s);
             using var bracket = new Pen(n.Muted ? Themes.Alpha(t.Trim, 0.35f) : t.Trim, 2 * s);
-            g.FillPath(glass, path); g.DrawPath(thin, path);
+            g.FillPath(glass, path); DrawCheek(g, n, r, path); g.DrawPath(thin, path);
             int k = Px(9);
             foreach (var (cx, cy, dx, dy) in new[] { (r.Left, r.Top, 1, 1), (r.Right, r.Top, -1, 1), (r.Left, r.Bottom, 1, -1), (r.Right, r.Bottom, -1, -1) })
             {
@@ -384,6 +456,7 @@ sealed partial class MainForm
             using (var shadowPath = Rounded(below, Px(t.Radius)))
             using (var shadow = new SolidBrush(Color.FromArgb(lightBoard ? 55 : 90, 0, 0, 0))) g.FillPath(shadow, shadowPath);
             using (var fill = new LinearGradientBrush(Rectangle.Inflate(r, 1, 1), top, bottom, 90f)) g.FillPath(fill, path);
+            DrawCheek(g, n, r, path);
             using (var edge = new Pen(t.Edge, (t.BoxLook == BoxLook.Amp ? 2.5f : 1f) * s)) g.DrawPath(edge, path);
             var inner = Rectangle.Inflate(r, -Px(4), -Px(4));
             if (t.BoxLook == BoxLook.Amp)
@@ -496,6 +569,10 @@ sealed partial class MainForm
         if (n.KnobText != null)
         {
             float rad = k.Width / 2f - 2 * s;
+            // The knob sits in a dark dish of its own, so its ring reads the same on every colour of cheek. (Choosing ring colours
+            // against the cheek was tried first: the lit part and the track each stood out from the paint and not from each other.)
+            using (var dish = new SolidBrush(Themes.Blend(t.Well, Cheek(n) ?? top, 0.12f)))
+                g.FillEllipse(dish, mid.X - rad - 3.5f * s, mid.Y - rad - 3.5f * s, (rad + 3.5f * s) * 2, (rad + 3.5f * s) * 2);
             using var track = new Pen(t.Well, 3 * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             using var value = new Pen(off ? dim : t.Accent, 3 * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             g.DrawArc(track, mid.X - rad, mid.Y - rad, rad * 2, rad * 2, 135, 270);

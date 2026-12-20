@@ -8,6 +8,9 @@ static class Skin
 {
     public static Theme Theme = Themes.BuiltIn[0];
 
+    /// <summary>The app's own picture, in every size Windows asks for: title bars, the taskbar, the tray.</summary>
+    public static readonly Icon AppIcon = new(typeof(Skin).Assembly.GetManifestResourceStream("app.ico")!);
+
     public static GraphicsPath Rounded(RectangleF r, float d)
     {
         var p = new GraphicsPath();

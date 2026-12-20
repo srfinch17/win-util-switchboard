@@ -43,6 +43,7 @@ sealed partial class MainForm : Form
         this.demo = demo;
         board = test ?? new Board(Board.DefaultDir, live: true);
         KeyPreview = true;
+        Icon = Skin.AppIcon;
         ClientSize = new Size(Px(1100), Px(720));
         MinimumSize = new Size(Px(1000), Px(520));   // narrower, and there is no room for a cable to pass beside the pedals
         StartPosition = FormStartPosition.CenterScreen;
@@ -86,7 +87,7 @@ sealed partial class MainForm : Form
         menu.Items.Add("Mute or unmute the microphones   (Ctrl+Alt+M)", null, (_, _) => ToggleMics());
         menu.Items.Add("Stop the sounds   (Ctrl+Alt+0)", null, (_, _) => StopSounds());
         menu.Items.Add("Exit", null, (_, _) => Exit());
-        tray = new NotifyIcon { Icon = Icon, Text = "Switchboard", Visible = true, ContextMenuStrip = menu };
+        tray = new NotifyIcon { Icon = new Icon(Skin.AppIcon, SystemInformation.SmallIconSize),Text = "Switchboard", Visible = true, ContextMenuStrip = menu };
         tray.DoubleClick += (_, _) => ShowWindow();
         ShowMicState();
         // A second start of the app sets "wake": bring this window back instead of running twice. --quit sets "quit".

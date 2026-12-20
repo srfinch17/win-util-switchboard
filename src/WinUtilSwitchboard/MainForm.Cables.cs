@@ -499,7 +499,7 @@ sealed partial class MainForm
     /// <summary>One line of text from the person, or null if they closed the box.</summary>
     string? Ask(string title, string start)
     {
-        using var ask = new Form { Text = title, ClientSize = new Size(Px(420), Px(74)), FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false };
+        using var ask = new Form { Text = title, Icon = Skin.AppIcon,ClientSize = new Size(Px(420), Px(74)), FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false };
         var box = new TextBox { Text = start, Dock = DockStyle.Top, MaxLength = 40 };
         var ok = new Button { Text = "OK", Dock = DockStyle.Bottom, Height = Px(32), DialogResult = DialogResult.OK };
         ask.Controls.Add(box); ask.Controls.Add(ok);

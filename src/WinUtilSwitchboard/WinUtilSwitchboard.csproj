@@ -8,12 +8,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>win-util-switchboard</AssemblyName>
     <RootNamespace>WinUtilSwitchboard</RootNamespace>
-    <Version>0.5.0</Version>
+    <Version>0.6.0</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- Drawn by tools\make-icon.ps1. Named here for the exe and its shortcut, and carried inside for the windows and the tray. -->
+    <ApplicationIcon>app.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
     <!-- The one outside library, cut to the two parts used (NAudio.Wasapi brings NAudio.Core). packages.lock.json holds
          each package's fingerprint; a download that does not match it fails the build. -->
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />

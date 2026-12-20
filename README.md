@@ -17,6 +17,11 @@ Test tone         o     Echo
   **Add pedal** adds another of any kind, for example a second Volume so the music and your voice each get their own.
   Three more kinds are only in that menu: **Fuzz** (gritty), **Wobble** (the pitch wavers) and **Telephone** (thin and crackly).
   No pedal changes speed: live sound cannot be played faster than it arrives. The Voice changer turned up is the "chipmunk" one.
+  Each kind has its own faceplate behind the knob, so they can be told apart without reading: Volume yellow with fader
+  slots, Voice changer purple with slanted stripes, Robot green with a circuit grid, Echo blue with rings, Fuzz red with
+  saw teeth, Wobble teal with waves, Telephone grey with mouthpiece holes. The colour is mixed half and half with the
+  theme's own box colour, so on a dark theme it is a dark shade of the one named. This paint says what kind of pedal it is;
+  the glowing colours on cables and screens still say where a sound came from.
 - **Outputs** (right): each speaker, headset or virtual cable, and the **Recorder**.
 
 ## Using it
@@ -87,7 +92,8 @@ The **Theme** button lists the looks; **F6** steps to the next one, **Shift+F6**
 folder beside `board.json` and opens the folder. Every colour is `"#RRGGBB"` (six digits). Give the theme a `Name` of its own: a file with no name, or with the name of
 a built-in theme, is skipped. Also in the file: the fonts, the texture
 behind the boxes (`Pattern`), how a box is built (`BoxLook`: Pedal, Amp, Panel or Hud), how a cable is drawn (`Cable`:
-Rubber, Cloth, Neon or Wire), how much glow, and under `Pedals` a colour for each kind of pedal. Save the file, then
+Rubber, Cloth, Neon or Wire), how much glow, and under `Pedals` a colour for each kind of pedal (the whole box takes
+it, and the strip behind the knob is a darker shade; a kind left out keeps its usual faceplate colour). Save the file, then
 Theme, **Read the themes folder again**. A file that cannot be read is skipped; a colour that cannot be read shows
 as bright magenta so it is easy to find. Corner roundness, cable width and glow are held to sensible ranges. If a
 theme still cannot be drawn, the window goes back to Night Shift and the bottom line says why.
@@ -247,7 +253,8 @@ win-util-switchboard --run <seconds> --play 2    the same, pressing the second s
 
 ## Development
 
-`dotnet test`. A pass is the `Passed: 38` line. Built on [NAudio](https://github.com/naudio/NAudio) (MIT licence),
+`dotnet test`. A pass is the `Passed: 39` line. The app's icon is drawn by `tools/make-icon.ps1`, which writes
+`src/WinUtilSwitchboard/app.ico`; run it only to change the picture. Built on [NAudio](https://github.com/naudio/NAudio) (MIT licence),
 the one outside library, and only two of its parts (`NAudio.Wasapi` and `NAudio.Core`): they talk to Windows' sound
 devices and to Windows' own decoder for sound and video files. `packages.lock.json` records each package's
 fingerprint, and a download that does not match it fails the build.

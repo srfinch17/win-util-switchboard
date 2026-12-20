@@ -48,6 +48,7 @@ sealed class ClipForm : Form
         var t = Skin.Theme;
         Text = "Cut a sound";
         ClientSize = new Size(Px(1000), Px(420));
+        Icon = Skin.AppIcon;
         MinimumSize = new Size(Px(860), Px(320));
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = false;

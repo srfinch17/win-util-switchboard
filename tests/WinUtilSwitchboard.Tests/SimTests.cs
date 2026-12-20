@@ -502,6 +502,76 @@ public class SimTests
         Assert.IsNull(pc.Board.Note(pc.Board.Engine.Cables.First(c => c.From.Title == "Music player")), "an unplugged cable takes its tag with it");
     }
     [STATestMethod]
+    public void Every_kind_of_pedal_wears_its_own_faceplate_in_every_theme()
+    {
+        using var pc = new Sim();
+        foreach (string kind in new[] { "fuzz", "wobble", "phone" }) pc.Board.AddPedal(kind);
+        pc.Plug("Headset microphone", "Voice changer"); pc.Plug("Music player", "Volume");
+        pc.Board.SetMuted(pc["Robot"], true);
+        using var form = new MainForm(pc.Board);
+        form.StartPosition = FormStartPosition.Manual;
+        form.Location = new Point(-30000, -30000);
+        form.Size = new Size(1120, 900);
+        form.Show();
+        var pedals = pc.Board.Engine.Nodes.Where(n => n.Id.StartsWith("pedal:")).ToArray();
+        Assert.AreEqual(7, pedals.Length);
+        using var sheet = new Bitmap(5 * 270, 2 * 560);
+        using var onSheet = Graphics.FromImage(sheet);
+        int at = 0;
+        foreach (var theme in Themes.BuiltIn)
+        {
+            form.SetTheme(theme);
+            for (int i = 0; i < 5; i++) { pc.Listen(settleSeconds: 0, seconds: 0.03); form.Animate(); }
+            using var bmp = new Bitmap(form.Width, form.Height);
+            form.DrawToBitmap(bmp, new Rectangle(Point.Empty, form.Size));
+            var canvas = form.Controls.OfType<Control>().OrderByDescending(c => c.Height).First();
+            Point origin = form.PointToClient(canvas.PointToScreen(Point.Empty)) + (form.Size - form.ClientSize) - new Size(8, 8);
+            var column = pedals.Select(form.RectOf).Aggregate(Rectangle.Union);
+            column.Inflate(8, 8); column.Offset(origin);
+            onSheet.DrawImage(bmp, new Rectangle(at % 5 * 270, at / 5 * 560, 270, 560), new Rectangle(column.Left, column.Top, 270, 560), GraphicsUnit.Pixel);
+            at++;
+
+            // told apart without reading: no two kinds share a cheek colour, and each is a different pattern (so a different picture)
+            var cheeks = pedals.Where(p => !p.Muted).Select(p => form.Cheek(p)!.Value.ToArgb()).ToArray();
+            if (theme.Pedals == null) Assert.AreEqual(cheeks.Length, cheeks.Distinct().Count(), theme.Name + ": two kinds of pedal wear the same paint");
+            var prints = pedals.Select(p =>
+            {
+                var r = form.RectOf(p); r.Offset(origin);
+                long sum = 0;
+                for (int y = 4; y < r.Height - 4; y++) for (int x = 2; x < 9; x++) sum = sum * 31 + bmp.GetPixel(r.Left + x, r.Top + y).ToArgb();
+                return sum;
+            }).ToArray();
+            Assert.AreEqual(7, prints.Distinct().Count(), theme.Name + ": two pedals have the same picture down their left edge");
+            // The paint alone would pass the line above. So the paint is taken out: what is left is where the marks are, and that differs too.
+            // (Not on glass boxes: there the board's own texture shows through and would differ from pedal to pedal by itself.)
+            if (theme.BoxLook != BoxLook.Hud)
+            {
+                var marks = pedals.Select(p =>
+                {
+                    var r = form.RectOf(p); r.Offset(origin);
+                    var strip = (from y in Enumerable.Range(14, r.Height - 28) from x in Enumerable.Range(2, 7) select bmp.GetPixel(r.Left + x, r.Top + y).ToArgb()).ToArray();
+                    int paint = strip.GroupBy(c => c).OrderByDescending(group => group.Count()).First().Key;
+                    return string.Concat(strip.Select(c => c == paint ? '.' : '#'));
+                }).ToArray();
+                Assert.AreEqual(7, marks.Distinct().Count(), theme.Name + ": two kinds of pedal have the same pattern");
+            }
+            Assert.IsNull(form.Cheek(pc["Headphones"]), "only pedals have a cheek");
+        }
+        Directory.CreateDirectory(Shots);
+        sheet.Save(Path.Combine(Shots, "pedal faceplates, ten themes.png"), ImageFormat.Png);
+
+        // the app's own picture is on the window, and its smallest size (the tray) is a real picture, not an empty square
+        Assert.AreSame(Skin.AppIcon, form.Icon);
+        Assert.IsTrue(Skin.AppIcon.Width >= 32, "the picture as loaded is the large one, so the tray must ask for the small one by size");
+        using var tiny = new Icon(Skin.AppIcon, 16, 16);
+        using var tinyBmp = tiny.ToBitmap();
+        Assert.AreEqual(16, tinyBmp.Width);
+        var seen = Enumerable.Range(0, 256).Select(i => tinyBmp.GetPixel(i % 16, i / 16)).Where(c => c.A > 200).ToArray();
+        Assert.IsTrue(seen.Length > 150, "most of the 16 pixel icon is painted");
+        Assert.IsTrue(seen.Any(c => c.B > c.R + 60) && seen.Any(c => c.R > c.B + 60), "and both the blue and the orange end of the cable are in it");
+    }
+
+    [STATestMethod]
     public void Every_theme_draws_the_patched_board_and_is_photographed()
     {
         using var pc = new Sim();
