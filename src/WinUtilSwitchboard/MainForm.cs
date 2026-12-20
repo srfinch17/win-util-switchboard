@@ -23,7 +23,36 @@ sealed partial class MainForm : Form
     readonly Canvas canvas = new() { Dock = DockStyle.Fill, BackColor = Color.FromArgb(24, 26, 31) };
     readonly Strip pads = new() { Dock = DockStyle.Bottom, AutoScroll = true };
     readonly Strip bar = new() { Dock = DockStyle.Top, Nameplate = "Switchboard", Keys = [("Ctrl+Alt+M", "mutes the mics")] };   // the sound keys are written on the pads
-    readonly Label hint = new() { AutoSize = true, Margin = new Padding(10, 16, 0, 0), BackColor = Color.Transparent };
+    readonly Label hint = new();   // holds the warning of the moment; drawn on the line under the board, not on the strip
+
+    internal const string HelpText = """
+        THE BOARD
+        Left: where sound comes from.  Middle: pedals that change it.  Right: where it goes.
+        - Add a cable: drag from the round jack on the right edge of a box and drop it on another box.
+        - Remove a cable: drag its plug off the box and let go over nothing.
+        - Click the lamp on a box to switch it off or on. Drag a pedal's knob to turn it.
+        - Right-click a box or a cable for more.
+
+        PLAY MUSIC OR SOUNDS OVER YOUR MIC IN A GAME
+        1. Open the music app and start a song. Press Add app sound and pick the app.
+        2. Drag a cable from its box to CABLE Input. Do the same from your Microphone and from the Soundboard.
+        3. In the game (or Steam, or Discord) choose CABLE Output as the microphone.
+        You still hear the music yourself, the same as before. The cable only carries a copy to the game.
+        Do not plug All PC sound into CABLE Input: your team would hear the game and their own voices.
+
+        NO "CABLE INPUT" BOX ON THE RIGHT?
+        It comes from a free driver called VB-CABLE, from vb-audio.com/Cable. Install it, then press Rescan.
+        The install can make the cable your default speaker, and then you hear nothing. If that happens, open
+        Windows' sound settings and choose your own speakers or headset again.
+
+        KEYS THAT WORK INSIDE A GAME
+        Ctrl+Alt+1 to 9 play a sound.  Ctrl+Alt+0 stops them.  Ctrl+Alt+M mutes or unmutes the microphones.
+
+        CLOSING THE WINDOW
+        The X hides the window and the cables keep working. To stop, right-click the icon by the clock and choose Exit.
+        """;
+
+    void ShowHelp() => MessageBox.Show(this, HelpText, "How Switchboard works");
     readonly Dictionary<Node, Rectangle> rects = [];
     readonly System.Windows.Forms.Timer meters = new() { Interval = 30 };   // Windows rounds this to 31 ms, a steady 32 pictures a second; 33 would flip between 31 and 47
     Node? dragFrom, knobNode;
@@ -44,7 +73,7 @@ sealed partial class MainForm : Form
         board = test ?? new Board(Board.DefaultDir, live: true);
         KeyPreview = true;
         Icon = Skin.AppIcon;
-        ClientSize = new Size(Px(1100), Px(720));
+        ClientSize = new Size(Px(1190), Px(720));   // wide enough for every key on the top strip
         MinimumSize = new Size(Px(1000), Px(520));   // narrower, and there is no room for a cable to pass beside the pedals
         StartPosition = FormStartPosition.CenterScreen;
         pads.Height = Px(86);
@@ -52,13 +81,13 @@ sealed partial class MainForm : Form
         bar.Height = Px(56);
 
         bar.Controls.Add(micButton = BarButton("Mics", "\uE720", _ => ToggleMics(), "Mute or unmute every plugged-in microphone. Ctrl+Alt+M does the same from inside a game."));   // first: the one key that must never be pushed off the strip
+        bar.Controls.Add(BarButton("Help", "\uE897", _ => ShowHelp(), "How the board works, and how to play music or sounds over your mic in a game (F1)."));   // second, so a narrow window never hides it
         bar.Controls.Add(BarButton("Add app sound", "\uECAA", ShowAppMenu, "Put one program's sound on the board as its own box: a music player, a game, a browser."));
         bar.Controls.Add(BarButton("Add pedal", "\uEC4F", ShowPedalMenu, "Another effect box: volume, voice changer, robot, echo, fuzz, wobble or telephone."));
         bar.Controls.Add(BarButton("Rescan", "\uE72C", _ => Rebuild(), "Look again for headsets, speakers and sound files. Restarts the board: a short gap in the sound."));
         bar.Controls.Add(BarButton("Add sound", "\uE8B7", ShowSoundMenu, "A new pad from a sound or video file: all of a short one, or a piece you cut out. Files can also be dropped on this window."));
         bar.Controls.Add(themeButton = BarButton("Theme", "\uE790", ShowThemeMenu, "Choose the look. F6 steps to the next one."));
         bar.Controls.Add(BarButton("Note", "\uE70F", _ => TakeNote(), "Save a line about what is on screen (F2)."));
-        bar.Controls.Add(hint);
         Controls.Add(canvas);   // added first so it takes the space the docked bars leave
         Controls.Add(pads);
         Controls.Add(bar);
@@ -67,6 +96,7 @@ sealed partial class MainForm : Form
         canvas.MouseDown += (_, e) => OnDown(e);
         canvas.MouseMove += (_, e) => OnMove(e);
         canvas.MouseUp += (_, e) => OnUp(e);
+        WireBoardTips();
         meters.Tick += (_, _) =>
         {
             // Behind another window (a game) it draws 10 pictures a second, not 30: the motion keeps its speed, the cost drops.
@@ -117,7 +147,7 @@ sealed partial class MainForm : Form
         string now = "Switchboard" + (demo ? "  (demo: made-up devices, no real sound;  " + gapText + ")" : "") + (board.MicsMuted ? "  (microphones muted)" : "");
         // The microphones key on the top strip: its lamp and its words are the state, the key itself flips it.
         bool any = board.PluggedMics.Any(), muted = board.MicsMuted;
-        string says = !any ? "No mic plugged" : muted ? "Mics muted" : "Mics live";
+        string says = !any ? "No mic in use" : muted ? "Mics muted" : "Mics live";
         // Several themes have a red lamp, which on this key would read as "muted": there, live is plain green.
         float apart = Math.Abs(theme.Lamp.GetHue() - theme.Bad.GetHue());
         Color live = Math.Min(apart, 360 - apart) < 40 ? Color.FromArgb(61, 220, 132) : theme.Lamp;
@@ -212,14 +242,14 @@ sealed partial class MainForm : Form
             int index = i;
             string name = Path.GetFileNameWithoutExtension(board.Sounds[i]);
             if (name.StartsWith($"{i + 1} ")) name = name[(i + 1).ToString().Length..].Trim();   // the number is on the pad already
-            var b = new SkinButton { Kind = Kind.Pad, Text = name, Glyph = (i + 1).ToString(), Keys = i < 9 ? $"Ctrl+Alt+{i + 1}" : "click only", AutoSize = true, Margin = new Padding(0, 0, Px(8), 0) };
+            var b = new SkinButton { Kind = Kind.Pad, Text = name, Glyph = (i + 1).ToString(), Keys = i >= 9 ? "click only" : deadKeys.Contains(i) ? "key taken: click" : $"Ctrl+Alt+{i + 1}", AutoSize = true, Margin = new Padding(0, 0, Px(8), 0) };
             b.Click += (_, _) => PlayPad(index);
             b.MouseUp += (_, e) => { if (e.Button == MouseButtons.Right) ShowPadMenu(b, index); };
             tips.SetToolTip(b, "Right-click to rename, move or remove this sound.");
             pads.Controls.Add(b);
             padButtons.Add(b);
         }
-        var stop = new SkinButton { Kind = Kind.StopPad, Text = "Stop", Keys = "Ctrl+Alt+0", AutoSize = true };
+        var stop = new SkinButton { Kind = Kind.StopPad, Text = "Stop", Keys = deadKeys.Contains(9) ? "key taken: click" : "Ctrl+Alt+0", AutoSize = true };
         stop.Click += (_, _) => StopSounds();
         pads.Controls.Add(stop);
         var more = BarButton("Add sound", "\uE710", ShowSoundMenu, "A new pad from a sound or video file.");
@@ -227,8 +257,9 @@ sealed partial class MainForm : Form
         pads.Controls.Add(more);
         bool cable = board.Engine.Nodes.Any(n => !n.HasOut && n.Title.Contains("cable", StringComparison.OrdinalIgnoreCase));
         // The keys themselves are drawn as keycaps on the strip. Words appear here only when something is wrong.
-        hint.Text = soundNote + (cable || demo ? "" : "No virtual cable found: see the README.")
-            + (keysTaken ? "  Another program uses some of the Ctrl+Alt keys: those will not work here." : "");
+        hint.Text = soundNote + (cable || demo ? "" : "  No virtual cable found: press Help.")
+            + (deadKeys.Contains(10) ? "  Another program has Ctrl+Alt+M: use the Mics key here." : "")
+            + (deadKeys.Any(k => k < 10) ? "  Another program has the keys marked \"key taken\"." : "");
         StyleButtons();
         ShowMicState();
     }
@@ -310,12 +341,31 @@ sealed partial class MainForm : Form
     {
         base.OnHandleCreated(e);
         if (headless) return;
-        bool all = true;
-        for (int i = 0; i < 9; i++) all &= RegisterHotKey(Handle, i, 0x1 | 0x2, (uint)Keys.D1 + (uint)i);   // Alt | Ctrl
-        all &= RegisterHotKey(Handle, 9, 0x1 | 0x2, (uint)Keys.D0);
-        all &= RegisterHotKey(Handle, 10, 0x1 | 0x2, (uint)Keys.M);
-        if (!all) { keysTaken = true; BuildPads(); }
+        keysAsked = false; deadKeys.Clear();   // a new window handle holds no keys
+        GrabKeys();
+        if (deadKeys.Count == 0) return;
+        // Straight after an install the copy being replaced can still hold the keys for a moment: ask once more.
+        var again = new System.Windows.Forms.Timer { Interval = 2000 };
+        again.Tick += (_, _) => { again.Dispose(); if (!IsDisposed) GrabKeys(); };
+        again.Start();
     }
+
+    readonly HashSet<int> deadKeys = [];   // hotkey ids another program holds: 0..8 the pads, 9 stop, 10 the microphones
+
+    void GrabKeys()
+    {
+        var before = deadKeys.ToArray();
+        bool first = !keysAsked; keysAsked = true;
+        for (int id = 0; id <= 10; id++)
+        {
+            if (!first && !deadKeys.Contains(id)) continue;   // already ours
+            uint key = id < 9 ? (uint)Keys.D1 + (uint)id : id == 9 ? (uint)Keys.D0 : (uint)Keys.M;
+            if (RegisterHotKey(Handle, id, 0x1 | 0x2, key)) deadKeys.Remove(id); else deadKeys.Add(id);   // Alt | Ctrl
+        }
+        keysTaken = deadKeys.Count > 0;
+        if (first ? keysTaken : !deadKeys.SetEquals(before)) BuildPads();
+    }
+    bool keysAsked;
 
     protected override void WndProc(ref Message m)
     {
@@ -338,6 +388,8 @@ sealed partial class MainForm : Form
             if (!hasSound && !split) { split = true; if (menu.Items.Count > 0) menu.Items.Add(new ToolStripSeparator()); }
             menu.Items.Add(name + (hasSound ? "   (has sound)" : ""), null, (_, _) => { board.AddApp(name); canvas.Invalidate(); });
         }
+        if (menu.Items.Count > 0) menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Not listed? Open the app first, then press this key again.").Enabled = false;
         menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
         menu.Show(anchor, new Point(0, anchor.Height));
     }

@@ -368,6 +368,36 @@ public class SimTests
     }
 
     [STATestMethod]
+    public void A_newcomer_is_told_what_each_thing_is_for()
+    {
+        using var pc = new Sim();
+        using var form = new MainForm(pc.Board);
+        form.StartPosition = FormStartPosition.Manual;
+        form.Location = new Point(-30000, -30000);
+        form.ShowInTaskbar = false;
+        form.Show();
+        Shoot(form, "newcomer, the words on the board");
+
+        Node mic = pc["Headset microphone"], cable = pc["CABLE Input"], volume = pc["Volume"];
+        Assert.AreEqual("games hear this as a mic", MainForm.Plain(cable), "the cable's backwards name is explained on the box");
+        Assert.IsNull(MainForm.Plain(mic), "a plain microphone keeps its own line");
+
+        Point Middle(Rectangle r) => r.Location + new Size(r.Width / 2, r.Height / 2);
+        StringAssert.Contains(form.TipAt(MainForm.OutJack(form.RectOf(mic)))!, "add a cable");
+        StringAssert.Contains(form.TipAt(MainForm.InJack(form.RectOf(cable)))!, "plug in here");
+        StringAssert.Contains(form.TipAt(Middle(form.Switch(form.RectOf(mic))))!, "mute");
+        StringAssert.Contains(form.TipAt(Middle(form.Switch(form.RectOf(volume))))!, "passes through");
+        StringAssert.Contains(form.TipAt(Middle(form.KnobRect(form.RectOf(volume))))!, "turn it up");
+        StringAssert.Contains(form.TipAt(Middle(form.RectOf(cable)))!, "CABLE Output");
+        Assert.IsNull(form.TipAt(new Point(3, 60)), "nothing to say over the bare cloth");
+
+        // The small line on a box is cut off with dots past about 26 letters, and a cut-off explanation explains nothing.
+        foreach (var n in pc.Board.Engine.Nodes.Where(n => !n.Id.StartsWith("mic:") && !n.Id.StartsWith("out:")))
+            Assert.IsTrue((n.KnobText ?? n.Sub).Length <= 26, $"{n.Title}: \"{n.Sub}\" is too long to show whole");
+        StringAssert.Contains(MainForm.HelpText, "choose CABLE Output as the microphone");
+    }
+
+    [STATestMethod]
     public void Pat_the_newcomer_drags_a_cable_clicks_a_lamp_turns_a_knob_and_pulls_the_plug()
     {
         using var pc = new Sim();

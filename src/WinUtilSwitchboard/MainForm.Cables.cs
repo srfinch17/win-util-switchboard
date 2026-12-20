@@ -438,6 +438,25 @@ sealed partial class MainForm
         if (pinCable != null && board.Note(pinCable)?.Pins is { } pins && pinIndex >= 0 && pinIndex < pins.Count)
             pins[pinIndex] = ToPin(new PointF(Math.Clamp(e.X, 0, canvas.Width), Math.Clamp(e.Y, 0, canvas.Height)));
         if (dragFrom != null || pinCable != null) canvas.Invalidate();
+        string? tip = e.Button == MouseButtons.None ? TipAt(e.Location) : null;
+        if (tip == shownTip || headless) return;
+        // Shown by hand after a pause: a tooltip set on the one canvas would not come back once Windows had timed it out.
+        shownTip = tip;
+        boardTip.Hide(canvas);
+        tipWait.Stop();
+        if (tip != null) tipWait.Start();
+    }
+
+    string? shownTip;
+    readonly ToolTip boardTip = new();
+    readonly System.Windows.Forms.Timer tipWait = new() { Interval = 450 };
+
+    void WireBoardTips()
+    {
+        tipWait.Tick += (_, _) => { tipWait.Stop(); if (shownTip != null && !IsDisposed) boardTip.Show(shownTip, canvas, mouse.X + Px(14), mouse.Y + Px(18), 7000); };
+        canvas.MouseLeave += (_, _) => { tipWait.Stop(); boardTip.Hide(canvas); shownTip = null; };
+        canvas.MouseDown += (_, _) => { tipWait.Stop(); boardTip.Hide(canvas); };
+        FormClosed += (_, _) => tipWait.Dispose();
     }
 
     internal void OnUp(MouseEventArgs e)

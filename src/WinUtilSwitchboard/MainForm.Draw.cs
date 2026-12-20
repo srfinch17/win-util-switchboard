@@ -111,6 +111,7 @@ sealed partial class MainForm
         if (keyData == Keys.F6) { StepTheme(1); return true; }
         if (keyData == (Keys.F6 | Keys.Shift)) { StepTheme(-1); return true; }
         if (keyData == Keys.F2) { TakeNote(); return true; }
+        if (keyData == Keys.F1 && !headless) { ShowHelp(); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
@@ -148,6 +149,44 @@ sealed partial class MainForm
     internal Rectangle RectOf(Node n) { LayoutNodes(); return rects[n]; }
     internal static Point OutJack(Rectangle r) => new(r.Right, r.Top + r.Height / 2);
     internal static Point InJack(Rectangle r) => new(r.Left, r.Top + r.Height / 2);
+    /// <summary>A virtual cable's two ends are named from the cable's side, which reads backwards. These words go on the box instead.</summary>
+    internal static string? Plain(Node n) =>
+        !n.Title.Contains("cable", StringComparison.OrdinalIgnoreCase) ? null
+        : n.Id.StartsWith("out:") ? "games hear this as a mic"
+        : n.Id.StartsWith("mic:") ? "what went into the cable" : null;
+
+    // "+7 semitones" and "90 Hz" say nothing to a newcomer: what each pedal does to the sound, in plain words.
+    static readonly Dictionary<string, string> KindDoes = new()
+    {
+        ["volume"] = "Makes the sound quieter or louder.",
+        ["pitch"] = "Makes a voice higher or lower. The knob picks how far.",
+        ["robot"] = "Makes a voice buzz like a robot. The knob picks how deep.",
+        ["echo"] = "Repeats the sound after a short wait. The knob picks how long.",
+        ["fuzz"] = "Makes the sound gritty and loud.",
+        ["wobble"] = "Makes the pitch waver up and down.",
+        ["phone"] = "Makes the sound thin and crackly, like an old telephone.",
+    };
+
+    /// <summary>What the thing under the mouse is for, in a few words, or null over nothing.</summary>
+    internal string? TipAt(Point p)
+    {
+        foreach (var (n, r) in rects)
+        {
+            if (n.HasOut && Near(p, OutJack(r))) return "Drag from here to another box to add a cable.";
+            if (n.HasIn && Near(p, InJack(r))) return board.Engine.Cables.Any(c => c.To == n)
+                ? "Cables plug in here. Drag a plug off to move it. Let go over nothing to remove the cable."
+                : "Cables plug in here. Drag one over from the round jack on another box.";
+            if (Rectangle.Inflate(Switch(r), Px(5), Px(5)).Contains(p))
+                return n.HasIn && n.HasOut ? "Click to switch this pedal off or on. Off, the sound passes through unchanged." : "Click to mute or unmute this box.";
+            if (n.KnobText != null && KnobRect(r).Contains(p)) return "Drag up or right to turn it up. Drag down or left to turn it down.";
+            if (!r.Contains(p)) continue;
+            return Plain(n) != null && n.Id.StartsWith("out:") ? "Plug your microphone and your sounds in here. Then, in the game, choose CABLE Output as the microphone."
+                : n.Id == "system" ? "Every app at once. In a game that is the game's own sound and your team's voices too. For music alone, use Add app sound."
+                : (PedalKind(n) is { } kind && KindDoes.TryGetValue(kind, out var does) ? does + " " : "") + "Right-click for more.";
+        }
+        return CableAt(p) != null ? "Drag to bend this cable. Right-click to name it, change its look or unplug it." : null;
+    }
+
     internal Rectangle Switch(Rectangle r) => new(r.Right - Px(30), r.Top + Px(9), Px(13), Px(13));
     internal Rectangle KnobRect(Rectangle r) => new(r.Left + Px(11), r.Top + Px(8), Px(38), Px(38));
     Rectangle Screen(Rectangle r) => new(r.Left + Px(56), r.Bottom - Px(19), r.Width - Px(56) - Px(38), Px(12));
@@ -267,9 +306,16 @@ sealed partial class MainForm
         using (var head = new SolidBrush(t.Heading))
         {
             string[] heads = ["Sources", "Pedals", "Outputs"];
+            string[] means = ["where sound comes from", "change the sound", "where sound goes"];   // the column names alone are jargon
             int w = Px(250);
             int[] hx = [Px(22), (canvas.Width - w) / 2, canvas.Width - w - Px(22)];
-            for (int i = 0; i < 3; i++) g.DrawString(t.Caps ? heads[i].ToUpperInvariant() : heads[i], headFace, head, hx[i], Px(34) - headFace.Height);
+            using var soft = new SolidBrush(Themes.Alpha(t.Heading, 0.75f));
+            for (int i = 0; i < 3; i++)
+            {
+                string name = t.Caps ? heads[i].ToUpperInvariant() : heads[i];
+                g.DrawString(name, headFace, head, hx[i], Px(34) - headFace.Height);
+                g.DrawString(means[i], face, soft, hx[i] + g.MeasureString(name, headFace).Width + Px(4), Px(34) - face.Height - S);
+            }
         }
 
         var drop = DropTarget(mouse);
@@ -623,7 +669,7 @@ sealed partial class MainForm
             where.Height = face.Height;
             string? error = n.Error;
             string? offText = !off ? null : n.HasIn && n.HasOut ? "off: sound passes through" : "muted";
-            g.DrawString(error ?? offText ?? n.KnobText ?? n.Sub, face, error != null ? badBrush : off ? warnBrush : dimBrush, where, line);
+            g.DrawString(error ?? offText ?? n.KnobText ?? Plain(n) ?? n.Sub, face, error != null ? badBrush : off ? warnBrush : dimBrush, where, line);
         }
 
         // the little screen: the wave that is inside the box right now
@@ -699,10 +745,13 @@ sealed partial class MainForm
             g.DrawString(name, face, ink, x, y);
             x += g.MeasureString(name, face).Width + 12 * s;
         }
-        string? unsaved = Board.SaveError ?? drawError;
+        // The strip had no room for warnings: they were cut off after one letter. They go here, where a line is free.
+        string? unsaved = Board.SaveError ?? drawError ?? (hint.Text.Trim() is { Length: > 0 } warning ? warning : null);
+        // On a bare board the how-to-start line wins over a standing warning; a save or drawing error still wins over both.
+        if (empty && Board.SaveError == null && drawError == null) unsaved = null;
         string help = unsaved ?? (empty
-            ? "No cables yet. Drag from the round jack on the right edge of a box and drop it on another box."
-            : "Drag a plug off a jack to move it.  Lamp: on or off.  Right-click: more.  F6: next theme.");
+            ? "No cables yet. Drag from the round jack on a box's right edge to another box.  F1: help."
+            : "New cable: drag from a round jack to another box.  Lamp: on or off.  Right-click: more.  F1: help.");
         using var helpBrush = new SolidBrush(unsaved != null && Themes.Contrast(t.Bad, t.Back2) >= 3 ? t.Bad : t.Heading);
         using var right = new StringFormat { Alignment = StringAlignment.Far, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
         g.DrawString(help, face, helpBrush, new RectangleF(x, y, Math.Max(10, canvas.Width - x - Px(22)), face.Height), right);

@@ -58,7 +58,7 @@ static class Audio
 sealed class Tone : Node
 {
     double phase;
-    public Tone() { Id = "tone"; Title = "Test tone"; Sub = "a quiet beep, to check a route"; }
+    public Tone() { Id = "tone"; Title = "Test tone"; Sub = "a beep to test a route"; }
     public override bool HasIn => false;
     public override void Process(float[] input, float[] output)
     {
@@ -75,7 +75,7 @@ sealed class Tone : Node
 sealed class Soundboard : Node
 {
     readonly List<(float[] Data, int Pos)> voices = [];
-    public Soundboard() { Id = "soundboard"; Title = "Soundboard"; Sub = "the sound effect buttons below"; }
+    public Soundboard() { Id = "soundboard"; Title = "Soundboard"; Sub = "the buttons below"; }
     public override bool HasIn => false;
 
     public void Play(float[] data) { lock (voices) voices.Add((data, 0)); }
@@ -183,7 +183,7 @@ sealed class AppSource : BufferedSource
         ProcessName = processName;
         Id = processName == null ? "system" : "app:" + processName;
         Title = processName ?? "All PC sound";
-        Sub = processName == null ? "everything playing, except this app" : "app";
+        Sub = processName == null ? "every app, a game too" : "only this app's sound";
     }
 
     /// <summary>The apps worth offering: the ones making sound right now first, then every app with a window.</summary>
@@ -267,7 +267,7 @@ sealed class Recorder : Node
     bool full;   // stopped at the limit: stays stopped until the cable is pulled, whatever else changes on the board
 
     public Recorder(string dir) { Dir = dir; Id = "recorder"; Title = "Recorder"; Sub = Idle; }
-    const string Idle = "plug in to record a wav file";
+    const string Idle = "plug in to record";
     public override bool HasOut => false;
 
     public override void SetActive(bool on)

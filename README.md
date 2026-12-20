@@ -54,6 +54,12 @@ Test tone         o     Echo
 - The five small lights down the right side of a box show how loud it is. The top one is red and means too loud.
 - **The top strip:** hold the mouse over a key to read what it does. The first key has a lamp: green when the
   microphones are live, red when muted. Clicking it is the same as Ctrl+Alt+M.
+- **Help** (or **F1**) shows one page: how the board works, and the steps for playing music or sounds over your
+  microphone in a game.
+- **Hold the mouse over anything on the board** (a jack, a lamp, a knob, a box, a cable) to read what it is for.
+- The two ends of a virtual cable have backwards names, so their boxes say it in plain words: **CABLE Input** reads
+  "games hear this as a mic".
+- **Add app sound** lists only apps that are open. Open the app first if it is not there.
 - **The bottom strip:** one pad for each sound. A pad lights while its sound plays. Right-click a pad for more.
 
 ## What the colours and the movement mean
@@ -123,7 +129,7 @@ brings the window back.
 
 The numbers follow the order of the buttons, which is the alphabetical order of the files, so adding a file that
 sorts earlier moves the others up a key. Start file names with `1 `, `2 ` and so on to pin them. If another program already
-uses one of these keys, it will not work here, and the line at the top of the window says so. On keyboards where
+uses one of these keys, it will not work here: that pad reads "key taken: click", and the line under the board says so. On keyboards where
 `Ctrl+Alt` is the same as `AltGr`, these keys can get in the way of typing some characters while the app runs.
 
 ## Recorder
@@ -253,7 +259,7 @@ win-util-switchboard --run <seconds> --play 2    the same, pressing the second s
 
 ## Development
 
-`dotnet test`. A pass is the `Passed: 39` line. The app's icon is drawn by `tools/make-icon.ps1`, which writes
+`dotnet test`. A pass is the `Passed: 40` line. The app's icon is drawn by `tools/make-icon.ps1`, which writes
 `src/WinUtilSwitchboard/app.ico`; run it only to change the picture. Built on [NAudio](https://github.com/naudio/NAudio) (MIT licence),
 the one outside library, and only two of its parts (`NAudio.Wasapi` and `NAudio.Core`): they talk to Windows' sound
 devices and to Windows' own decoder for sound and video files. `packages.lock.json` records each package's
