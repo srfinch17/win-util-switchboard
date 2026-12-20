@@ -5,6 +5,20 @@ using NAudio.Wave.SampleProviders;
 
 namespace WinUtilSwitchboard;
 
+/// <summary>Sound already in memory, handed to a player a piece at a time.</summary>
+sealed class Samples(float[] data) : ISampleProvider
+{
+    int pos;
+    public WaveFormat WaveFormat => Audio.Format;
+    public int Read(float[] buffer, int offset, int count)
+    {
+        int n = Math.Min(count, data.Length - pos);
+        Array.Copy(data, pos, buffer, offset, n);
+        pos += n;
+        return n;
+    }
+}
+
 static class Audio
 {
     /// <summary>Windows names a device "Headphones (Some Headset)". The first part is the box's title, the second its small line.</summary>
@@ -85,11 +99,9 @@ sealed class Soundboard : Node
     /// <summary>Reads a whole wav or mp3 into memory as 48 kHz stereo.</summary>
     public static float[] Load(string path)
     {
-        using var reader = new AudioFileReader(path);
-        var p = Audio.To48kStereo(reader);
+        // No length limit here: a long song someone put in the sounds folder themselves must keep playing.
         var all = new List<float>();
-        var buf = new float[Engine.Rate];
-        for (int n; (n = p.Read(buf, 0, buf.Length)) > 0;) all.AddRange(buf.AsSpan(0, n));
+        foreach (var block in Clips.Read(path)) all.AddRange(block);
         return [.. all];
     }
 }

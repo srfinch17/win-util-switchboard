@@ -13,6 +13,7 @@ sealed class BoardFile
     public Dictionary<string, float> Knobs { get; set; } = [];
     public List<string> Muted { get; set; } = [];
     public Dictionary<string, CableNote>? Notes { get; set; }   // keyed "from id>to id"
+    public List<string>? Pads { get; set; }   // the sound files in pad order; null = by name. A file not listed comes after these.
 }
 
 /// <summary>What a person added to one cable: a name on its tag, its own look, and the pins it is routed through.</summary>
@@ -42,7 +43,7 @@ sealed class Board : IDisposable
     public readonly Soundboard Soundboard = new();
     public readonly Recorder Recorder;
     public readonly string Dir;
-    public readonly string[] Sounds;
+    public string[] Sounds { get; private set; } = [];
     public string SoundsDir => Path.Combine(Dir, "sounds");
     public string FilePath => Path.Combine(Dir, "board.json");
     /// <summary>The file as this board last read or wrote it. A window compares it with the disk to notice an outside change.</summary>
@@ -85,8 +86,7 @@ sealed class Board : IDisposable
         }
 
         DefaultSounds.Write(SoundsDir);
-        Sounds = Directory.GetFiles(SoundsDir)
-            .Where(f => Path.GetExtension(f).ToLowerInvariant() is ".wav" or ".mp3").Order().ToArray();
+        ReloadSounds();
 
         var found = devices?.ToList();
         if (found == null)
@@ -242,6 +242,63 @@ sealed class Board : IDisposable
     {
         foreach (var n in Engine.Nodes) if (n.KnobText != null) file.Knobs[n.Id] = n.Value;
         Save();
+    }
+
+    // ---- the sound pads: the files in the sounds folder, in the saved order ----
+
+    /// <summary>Reads the sounds folder again. The pads keep their saved order; a file nobody has placed comes after them, by name.</summary>
+    public void ReloadSounds()
+    {
+        var files = Directory.GetFiles(SoundsDir).Where(f => Path.GetExtension(f).ToLowerInvariant() is ".wav" or ".mp3").Order().ToList();
+        // Only names of files that are really in the folder count, so a hand-edited list cannot point anywhere else.
+        var placed = (file.Pads ?? []).Where(n => n != null).Select(n => files.FirstOrDefault(f => Path.GetFileName(f).Equals(n, StringComparison.OrdinalIgnoreCase)))
+            .OfType<string>().Distinct().ToList();
+        Sounds = [.. placed, .. files.Except(placed)];
+        foreach (string gone in loaded.Keys.Except(Sounds).ToArray()) loaded.Remove(gone);   // the rest stay read: moving a pad must not make the next press slow
+    }
+
+    void SetPads(IEnumerable<string> paths)
+    {
+        file.Pads = [.. paths.Select(p => Path.GetFileName(p))];
+        Save(); ReloadSounds();
+    }
+
+    /// <summary>
+    /// Cuts a stretch (in seconds; with no end, all of it) out of any sound or video file Windows can play and makes it
+    /// the last pad. Returns the new file. The pads already there keep their numbers.
+    /// </summary>
+    public string AddSound(string source, double start = 0, double end = double.PositiveInfinity, string? name = null, bool level = true) =>
+        AddSound(Clips.Finish(Clips.Cut(source, start, end), level), name ?? Path.GetFileNameWithoutExtension(source));
+
+    public string AddSound(float[] data, string name)
+    {
+        string path = Clips.FreeName(SoundsDir, name);
+        Clips.SaveWav(path, data);
+        SetPads([.. Sounds, path]);
+        return path;
+    }
+
+    /// <summary>Swaps a pad with its neighbour: by -1 moves it one to the left, +1 one to the right.</summary>
+    public void MoveSound(int index, int by)
+    {
+        int to = index + by;
+        if (index < 0 || index >= Sounds.Length || to < 0 || to >= Sounds.Length) return;
+        var order = Sounds.ToArray();
+        (order[index], order[to]) = (order[to], order[index]);
+        SetPads(order);
+    }
+
+    public void RenameSound(int index, string name)
+    {
+        if (index < 0 || index >= Sounds.Length) return;
+        var order = Sounds.ToArray();
+        // The same name again (or only its capitals changed) is this very file: it must not become "name 2".
+        string ext = Path.GetExtension(order[index]), same = Path.Combine(SoundsDir, name.Trim() + ext);
+        string to = same.Equals(order[index], StringComparison.OrdinalIgnoreCase) ? same : Clips.FreeName(SoundsDir, name, ext);
+        if (to == order[index]) return;
+        File.Move(order[index], to);
+        order[index] = to;
+        SetPads(order);
     }
 
     public void Play(int index)

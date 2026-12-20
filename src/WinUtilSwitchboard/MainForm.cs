@@ -54,7 +54,7 @@ sealed partial class MainForm : Form
         bar.Controls.Add(BarButton("Add app sound", "\uECAA", ShowAppMenu, "Put one program's sound on the board as its own box: a music player, a game, a browser."));
         bar.Controls.Add(BarButton("Add pedal", "\uEC4F", ShowPedalMenu, "Another effect box: volume, voice changer, robot, echo, fuzz, wobble or telephone."));
         bar.Controls.Add(BarButton("Rescan", "\uE72C", _ => Rebuild(), "Look again for headsets, speakers and sound files. Restarts the board: a short gap in the sound."));
-        bar.Controls.Add(BarButton("Sounds", "\uE8B7", _ => Process.Start("explorer.exe", board.SoundsDir), "Open the folder of sound files. Each wav or mp3 in it becomes a pad below."));
+        bar.Controls.Add(BarButton("Add sound", "\uE8B7", ShowSoundMenu, "A new pad from a sound or video file: all of a short one, or a piece you cut out. Files can also be dropped on this window."));
         bar.Controls.Add(themeButton = BarButton("Theme", "\uE790", ShowThemeMenu, "Choose the look. F6 steps to the next one."));
         bar.Controls.Add(BarButton("Note", "\uE70F", _ => TakeNote(), "Save a line about what is on screen (F2)."));
         bar.Controls.Add(hint);
@@ -73,6 +73,9 @@ sealed partial class MainForm : Form
             ReloadIfChangedOutside(); ShowMicState(); ShowPads();
         };
         meters.Start();
+        AllowDrop = true;
+        DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
+        DragDrop += (_, e) => { if (e.Data?.GetData(DataFormats.FileDrop) is string[] files) AddFiles(files); };
         FormClosed += (_, _) => { board.Dispose(); tray?.Dispose(); };
         LoadThemes();
         BuildPads();
@@ -114,7 +117,10 @@ sealed partial class MainForm : Form
         // The microphones key on the top strip: its lamp and its words are the state, the key itself flips it.
         bool any = board.PluggedMics.Any(), muted = board.MicsMuted;
         string says = !any ? "No mic plugged" : muted ? "Mics muted" : "Mics live";
-        Color lamp = !any ? theme.Idle : muted ? theme.Bad : theme.Lamp;
+        // Several themes have a red lamp, which on this key would read as "muted": there, live is plain green.
+        float apart = Math.Abs(theme.Lamp.GetHue() - theme.Bad.GetHue());
+        Color live = Math.Min(apart, 360 - apart) < 40 ? Color.FromArgb(61, 220, 132) : theme.Lamp;
+        Color lamp = !any ? theme.Idle : muted ? theme.Bad : live;
         if (micButton.Text != says || micButton.Lamp != lamp) { micButton.Text = says; micButton.Lamp = lamp; micButton.Invalidate(); }
         if (Text == now) return;
         Text = now;
@@ -207,18 +213,92 @@ sealed partial class MainForm : Form
             if (name.StartsWith($"{i + 1} ")) name = name[(i + 1).ToString().Length..].Trim();   // the number is on the pad already
             var b = new SkinButton { Kind = Kind.Pad, Text = name, Glyph = (i + 1).ToString(), Keys = i < 9 ? $"Ctrl+Alt+{i + 1}" : "click only", AutoSize = true, Margin = new Padding(0, 0, Px(8), 0) };
             b.Click += (_, _) => PlayPad(index);
+            b.MouseUp += (_, e) => { if (e.Button == MouseButtons.Right) ShowPadMenu(b, index); };
+            tips.SetToolTip(b, "Right-click to rename, move or remove this sound.");
             pads.Controls.Add(b);
             padButtons.Add(b);
         }
         var stop = new SkinButton { Kind = Kind.StopPad, Text = "Stop", Keys = "Ctrl+Alt+0", AutoSize = true };
         stop.Click += (_, _) => StopSounds();
         pads.Controls.Add(stop);
+        var more = BarButton("Add sound", "\uE710", ShowSoundMenu, "A new pad from a sound or video file.");
+        more.Margin = new Padding(Px(12), Px(12), 0, 0);
+        pads.Controls.Add(more);
         bool cable = board.Engine.Nodes.Any(n => !n.HasOut && n.Title.Contains("cable", StringComparison.OrdinalIgnoreCase));
         // The keys themselves are drawn as keycaps on the strip. Words appear here only when something is wrong.
-        hint.Text = (cable || demo ? "" : "No virtual cable found: see the README.")
+        hint.Text = soundNote + (cable || demo ? "" : "No virtual cable found: see the README.")
             + (keysTaken ? "  Another program uses some of the Ctrl+Alt keys: those will not work here." : "");
         StyleButtons();
         ShowMicState();
+    }
+
+    // ---- adding, cutting and arranging the sounds ----
+
+    string soundNote = "";   // why the last sound was not added, shown on the top strip
+
+    void ShowSoundMenu(Button anchor)
+    {
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Add sound or video files...", null, (_, _) =>
+        {
+            using var pick = new OpenFileDialog { Filter = Clips.Pick, Multiselect = true, Title = "Add sounds" };
+            if (pick.ShowDialog(this) == DialogResult.OK) AddFiles(pick.FileNames);
+        });
+        menu.Items.Add("Cut a piece out of a sound or video...", null, (_, _) => OpenCutter(null));
+        menu.Items.Add("Open the sounds folder", null, (_, _) => Process.Start("explorer.exe", board.SoundsDir));
+        menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
+        if (anchor.Parent == pads) menu.Show(anchor, Point.Empty, ToolStripDropDownDirection.AboveRight);
+        else menu.Show(anchor, new Point(0, anchor.Height));
+    }
+
+    /// <summary>A sound of half a minute or less becomes a pad as it is. Anything longer opens in the cutter, to choose the piece.</summary>
+    internal void AddFiles(string[] files)
+    {
+        soundNote = "";
+        foreach (string f in files.Where(f => !string.IsNullOrEmpty(f)))
+            try
+            {
+                if (Clips.Seconds(f) <= 30) board.AddSound(f);
+                else OpenCutter(f);
+            }
+            catch (Exception e) { soundNote += $"Not added: {Path.GetFileName(f)} ({e.Message})  "; }   // whatever Windows' decoder says about a file it cannot read
+        BuildPads();
+    }
+
+    void OpenCutter(string? file) =>
+        new ClipForm((data, name) =>
+        {
+            string made = Path.GetFileNameWithoutExtension(board.AddSound(data, name));
+            int n = board.Sounds.Length;
+            BuildPads();
+            return $"Added \"{made}\" as pad {n}" + (n <= 9 ? $": Ctrl+Alt+{n} plays it." : ".");
+        }, file) { Font = face }.Show(this);
+
+    void ShowPadMenu(Control pad, int index)
+    {
+        if (index >= board.Sounds.Length) return;
+        string file = board.Sounds[index];
+        // Found again by its file when the choice is made: the pads may have changed while the menu was open.
+        void Do(Action<int> act)
+        {
+            int now = Array.IndexOf(board.Sounds, file);
+            soundNote = "";
+            try { if (now >= 0) act(now); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or OperationCanceledException) { soundNote = e.Message + "  "; }
+            BuildPads();
+        }
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Rename...", null, (_, _) => { if (Ask("The name of this sound", Path.GetFileNameWithoutExtension(file)) is { Length: > 0 } name) Do(n => board.RenameSound(n, name)); });
+        menu.Items.Add("Move left", null, (_, _) => Do(n => board.MoveSound(n, -1))).Enabled = index > 0;
+        menu.Items.Add("Move right", null, (_, _) => Do(n => board.MoveSound(n, 1))).Enabled = index < board.Sounds.Length - 1;
+        menu.Items.Add("Cut a piece out of it...", null, (_, _) => OpenCutter(file));
+        menu.Items.Add("Remove (to the Recycle Bin)", null, (_, _) => Do(_ =>
+        {
+            Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(file, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+            board.ReloadSounds();
+        }));
+        menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
+        menu.Show(pad, Point.Empty, ToolStripDropDownDirection.AboveRight);
     }
 
     // ---- hotkeys that work from inside a game: Ctrl+Alt+1..9 sounds, Ctrl+Alt+0 stop, Ctrl+Alt+M microphones ----

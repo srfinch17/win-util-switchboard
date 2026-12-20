@@ -7,10 +7,13 @@ sealed class VolumePedal : Node
 {
     public VolumePedal() { Id = "pedal:volume"; Title = "Volume"; }
     public override string KnobText => $"{Value * 200:0}%";
+    float last = -1;
     public override void Process(float[] input, float[] output)
     {
-        float g = Value * 2;
-        for (int i = 0; i < input.Length; i++) output[i] = input[i] * g;
+        // A turn of the knob is spread over the block (10 ms): a jump in loudness between two samples is a click.
+        float g = Value * 2, from = last < 0 ? g : last, step = (g - from) / Engine.BlockFrames;
+        last = g;
+        for (int i = 0; i < input.Length; i++) output[i] = input[i] * (from + step * (i / 2 + 1));
     }
 }
 

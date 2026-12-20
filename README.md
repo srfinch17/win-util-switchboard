@@ -38,7 +38,7 @@ Test tone         o     Echo
   cannot be changed: it always says where the sound started.
 - A tag and a look stay with the cable when you move its plug to another box. Pins stay only if the plug goes back
   into the box it came out of. Unplugging the cable drops all three.
-- **Rescan:** press it after you plug in a headset or add a sound file. It restarts the whole board: a short gap in
+- **Rescan:** press it after you plug in a headset, or put a file in the sounds folder by hand. It restarts the whole board: a short gap in
   everything, sounds that are playing stop, and a recording ends.
 - A box that says **stopped (unplugged?)** in red lost its device. Plug the device back in and press **Rescan**.
 - A device is only opened while a cable is plugged into it. An unplugged microphone is not listening.
@@ -47,9 +47,9 @@ Test tone         o     Echo
 - The little screen on a box shows the wave inside it. A wave that turns red is louder than an output can play, and
   will crackle. Turn it down with a Volume pedal.
 - The five small lights down the right side of a box show how loud it is. The top one is red and means too loud.
-- **The top strip:** hold the mouse over a key to read what it does. The last key has a lamp: green when the
+- **The top strip:** hold the mouse over a key to read what it does. The first key has a lamp: green when the
   microphones are live, red when muted. Clicking it is the same as Ctrl+Alt+M.
-- **The bottom strip:** one pad for each sound file. A pad lights while its sound plays.
+- **The bottom strip:** one pad for each sound. A pad lights while its sound plays. Right-click a pad for more.
 
 ## What the colours and the movement mean
 
@@ -129,10 +129,41 @@ and one recording stops at 10 minutes: pull the plug and plug it in again for an
 
 ## Soundboard
 
-The buttons along the bottom play the files in the sounds folder (**Sounds folder** opens it). Put `.wav` or `.mp3`
-files there and press **Rescan**. Three starter noises are made the first time. `Ctrl+Alt+1` to `Ctrl+Alt+9` play the
-first nine from anywhere, including inside a game, and `Ctrl+Alt+0` or the **Stop** button cuts them off. The sound
-comes out of the **Soundboard** box, so plug that box into wherever it should go.
+The pads along the bottom play your sounds. Three starter noises are made the first time. `Ctrl+Alt+1` to
+`Ctrl+Alt+9` play the first nine from anywhere, including inside a game, and `Ctrl+Alt+0` or the **Stop** pad cuts
+them off. The sound comes out of the **Soundboard** box, so plug that box into wherever it should go.
+
+**Adding a sound.** Press **Add sound** (top strip, or beside the Stop pad) and choose files, or drop files on the
+window. Any file Windows itself can play will do, sound or video: wav, mp3, m4a, flac, mp4, mov, mkv and so on. A
+file of half a minute or less becomes a pad as it is. A longer one opens in the cutter, below. The new pad goes last,
+so the pads you had keep their numbers, and nothing restarts: sound that is playing keeps playing.
+
+**Arranging the pads.** Right-click a pad: rename it, move it left or right (which changes its number and so its
+key), cut a piece out of it, or remove it (the file goes to the Recycle Bin).
+
+**The cutter: pulling a sound out of a song or a video.** **Add sound**, then **Cut a piece out of a sound or
+video...**. The window draws the file's wave. Drag across the piece you want; drag an edge to adjust it, or type the
+seconds. A click on the wave plays four seconds from that spot, to find your place. The mouse wheel zooms in on where
+the mouse is. **Listen** plays the piece exactly as it will be saved. All listening in the cutter comes out of
+Windows' default speakers only, never down the cables, so nobody on a call hears you hunting. **Add as a pad** saves
+it; the window stays open so you can take several pieces from one file.
+
+- Every added sound is saved as a `.wav` copy in the sounds folder (**Add sound**, **Open the sounds folder**). Your
+  original file is not touched. Files you put in that folder by hand (`.wav` or `.mp3`) appear after **Rescan**.
+- **Even out the loudness** (on by default) sets the piece's loudest moment to the level of the starter noises, so a
+  quiet video clip and a loud song come out about the same. Both ends get a 5 millisecond fade so a cut cannot click.
+- A pad can be at most 5 minutes long.
+- A piece that starts in the first minute and a half of a file is cut exactly where the picture shows it. Later than
+  that, in a compressed file (mp3, or the sound of a video), it can start about 30 milliseconds off, because Windows
+  can only jump to a block of sound: measured 7 to 31 ms early in four game recordings and 31 ms late in an mp3. Late
+  can clip the first sound of a word, so leave a little room before it. What **Listen** plays is exactly what is
+  saved. The four-second listen after a click always jumps, so it too can be that far off.
+- If Windows' default speaker is a virtual cable (installing one can make it so), the cutter refuses to play and says
+  why, because the sound would go out as your microphone.
+- A sound louder than full scale is saved at full scale.
+- A long video takes a while to draw (a 15 second, 23 MB game recording took one second). You can choose and listen
+  before the drawing is finished.
+- What Windows cannot play, this cannot open. The words on the cutter's top line say why.
 
 ## Sending sound into a game as your microphone
 
@@ -192,6 +223,9 @@ win-util-switchboard --add-app <process name>
 win-util-switchboard --add-pedal <kind>          volume, pitch, robot, echo, fuzz, wobble or phone
 win-util-switchboard --remove <box>              an added app or a pedal
 win-util-switchboard --mute <box>                the lamp on a box; --unmute puts it back
+win-util-switchboard --sounds                    the sound pads, in order
+win-util-switchboard --add-sound <file>          a new pad from a sound or video file, all of it
+win-util-switchboard --add-sound <file> 12.5 15  only from 12.5 to 15 seconds into it
 win-util-switchboard --quit                      close the running switchboard, tray icon included
 win-util-switchboard --demo                      a window of made-up devices, to look at the themes
 win-util-switchboard --run <seconds>             run with no window, then print how loud each box got
@@ -213,7 +247,12 @@ win-util-switchboard --run <seconds> --play 2    the same, pressing the second s
 
 ## Development
 
-`dotnet test`. A pass is the `Passed: 30` line. Built on [NAudio](https://github.com/naudio/NAudio) (MIT licence).
+`dotnet test`. A pass is the `Passed: 38` line. Built on [NAudio](https://github.com/naudio/NAudio) (MIT licence),
+the one outside library, and only two of its parts (`NAudio.Wasapi` and `NAudio.Core`): they talk to Windows' sound
+devices and to Windows' own decoder for sound and video files. `packages.lock.json` records each package's
+fingerprint, and a download that does not match it fails the build.
+`tests/.../ClipTests.cs` makes files with one beep at a known moment and measures where a cut lands, in a wav and in
+files Windows' own encoders wrote.
 
 `tests/.../SimTests.cs` is a simulated PC: a made-up microphone and music player that each hum one note, and made-up
 headphones and a virtual cable that keep what they are sent. Each test is one person's evening (talk, fire the air

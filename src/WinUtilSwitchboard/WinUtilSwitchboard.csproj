@@ -8,12 +8,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>win-util-switchboard</AssemblyName>
     <RootNamespace>WinUtilSwitchboard</RootNamespace>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="NAudio" Version="2.2.1" />
+    <!-- The one outside library, cut to the two parts used (NAudio.Wasapi brings NAudio.Core). packages.lock.json holds
+         each package's fingerprint; a download that does not match it fails the build. -->
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
     <InternalsVisibleTo Include="WinUtilSwitchboard.Tests" />
   </ItemGroup>
 

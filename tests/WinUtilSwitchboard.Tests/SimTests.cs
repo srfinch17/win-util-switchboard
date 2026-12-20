@@ -359,7 +359,7 @@ public class SimTests
     static readonly string Shots = Path.Combine(Path.GetTempPath(), "switchboard-shots");
     static MouseEventArgs At(Point p, MouseButtons b = MouseButtons.Left) => new(b, 1, p.X, p.Y, 0);
 
-    static void Shoot(MainForm form, string name)
+    internal static void Shoot(Form form, string name)
     {
         Directory.CreateDirectory(Shots);
         using var bmp = new Bitmap(form.Width, form.Height);

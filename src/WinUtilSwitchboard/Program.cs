@@ -14,6 +14,9 @@ static class Program
           --add-app <process name>      add an app as a source (the name without .exe)
           --add-pedal <kind>            add one more pedal: volume, pitch, robot, echo, fuzz, wobble or phone
           --remove <box>                take an added app or a pedal off the board
+          --sounds                      list the sound pads, in order
+          --add-sound <file> [<start> <end>]
+                                        make a new pad from a sound or video file; with two numbers, only that stretch (seconds)
           --mute <box>, --unmute <box>  flip the switch on a box (a pedal that is off passes sound straight through)
           --quit                        close the running switchboard, tray icon included
           --demo                        a window of made-up devices, to look at the themes
@@ -123,6 +126,27 @@ static class Program
                 var n = b.AddPedal(a[1].ToLowerInvariant());
                 Console.WriteLine(n == null ? "No such pedal. The kinds are: " + string.Join(", ", Board.PedalKinds.Select(k => k.Kind)) + "." : $"Added pedal: {n.Title}   [{n.Id}]");
                 return n == null ? 1 : 0;
+            }
+
+            case "--sounds":
+            {
+                using var b = new Board(Board.DefaultDir, live: false);
+                for (int i = 0; i < b.Sounds.Length; i++) Console.WriteLine($"{i + 1,2}  {Path.GetFileName(b.Sounds[i])}");
+                return 0;
+            }
+
+            case "--add-sound" when a.Length == 2 || a.Length == 4:
+            {
+                double start = 0, end = double.PositiveInfinity;
+                if (a.Length == 4 && !(double.TryParse(a[2], out start) && double.TryParse(a[3], out end) && start >= 0 && end > start))
+                {
+                    Console.WriteLine("The start and the end are seconds into the file, the end after the start: --add-sound movie.mp4 12.5 15");
+                    return 1;
+                }
+                using var b = new Board(Board.DefaultDir, live: false);
+                string made = b.AddSound(Path.GetFullPath(a[1]), start, end);
+                Console.WriteLine($"Added pad {b.Sounds.Length}: {Path.GetFileName(made)}");
+                return 0;
             }
 
             case "--remove" or "--mute" or "--unmute" when a.Length == 2:
