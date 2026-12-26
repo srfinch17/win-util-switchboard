@@ -1,29 +1,27 @@
-# Builds the app, installs it for the current user, adds a Start Menu shortcut, and starts it.
+# For people building from source. Everyone else: download the release and open it.
+# Builds the one-file app, lets it install itself for the current user (Start Menu shortcut included), and starts it.
 # Needs the .NET 10 SDK. Run:  powershell -ExecutionPolicy Bypass -File install.ps1
+#   -Out <folder>   only build the one-file app into that folder (this is how a release is made); nothing is installed.
+param([string]$Out)
 $ErrorActionPreference = 'Stop'
 
 $name = 'win-util-switchboard'
-$dest = Join-Path $env:LOCALAPPDATA "Programs\$name"
-$exe = Join-Path $dest "$name.exe"
 $project = Join-Path $PSScriptRoot 'src\WinUtilSwitchboard'
+$build = if ($Out) { $Out } else { Join-Path ([IO.Path]::GetTempPath()) "$name-build-$([Guid]::NewGuid().ToString('N').Substring(0, 8))" }
 
-# Build first. If the build fails, nothing on this PC has been stopped or replaced.
-dotnet build $project -c Release --nologo -v q
-if ($LASTEXITCODE -ne 0) { throw "Build failed. Nothing was changed." }
+# One file with .NET inside it, so the PC it lands on needs nothing installed first.
+# RestoreLockedMode is off for this one build: naming the kind of PC adds entries the lock file does not hold.
+# The packages are still the pinned versions.
+dotnet publish $project -c Release -r win-x64 --self-contained true -o $build --nologo -v q `
+    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
+    -p:RestoreLockedMode=false -p:DebugType=none
+if ($LASTEXITCODE -ne 0) { throw "Build failed. Nothing on this PC was changed." }
+git -C $PSScriptRoot checkout -- src/WinUtilSwitchboard/packages.lock.json 2>$null   # the lock file as it was
 
-# Stop a running copy from this install folder, and wait until it has let go of its files.
-# Asked politely first (version 0.2 and later), so a recording in progress is finished properly and the tray icon goes.
-$running = @(Get-Process $name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
-if ($running) { & $exe --quit | Out-Null; $running | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }
-$running | Where-Object { -not $_.HasExited } | Stop-Process
-$running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+$exe = Join-Path $build "$name.exe"
+if ($Out) { "Built $exe ($([math]::Round((Get-Item $exe).Length / 1MB, 1)) MB)."; return }
 
-dotnet publish $project -c Release -o $dest --nologo -v q
-if ($LASTEXITCODE -ne 0) { throw "Publish failed. The app is stopped; fix the error and run this again." }
-
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'Switchboard.lnk'))
-$link.TargetPath = $exe
-$link.Save()
-
-Start-Process $exe
-"Installed version $((& $exe --version | Out-String).Trim()) to $dest and started it. It is in the Start Menu as 'Switchboard'."
+# The app closes a running copy itself (asking it first, so a recording ends properly), then copies itself into place.
+& $exe --install | Out-String | Write-Host
+if ($LASTEXITCODE -ne 0) { throw "Install failed." }
+Start-Process (Join-Path $env:LOCALAPPDATA "Programs\$name\$name.exe")

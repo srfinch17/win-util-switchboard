@@ -9,47 +9,64 @@ sealed class Canvas : Panel
     public Canvas() { DoubleBuffered = true; ResizeRedraw = true; }
 }
 
-/// <summary>The board: sources on the left, pedals in the middle, outputs on the right, cables dragged between jacks.</summary>
+/// <summary>
+/// The window. Top half, the board: sources on the left, pedals in the middle, outputs on the right, cables dragged
+/// between jacks. Bottom half, the soundboard: a pad for every sound.
+/// </summary>
 sealed partial class MainForm : Form
 {
     Board board;
     readonly bool headless;   // a test or the demo is driving it with its own board: no tray icon, no hotkeys, no reloading
     readonly bool demo;       // made-up devices that move by themselves, to look at the themes without any real sound
-    readonly SkinButton themeButton, micButton;
+    readonly SkinButton themeButton, micButton, fixButton;
+    readonly Fader padsVolume = new();
     readonly List<SkinButton> padButtons = [];
     readonly HashSet<int> litPads = [];
     long lastHit;
     readonly NotifyIcon? tray;
     readonly Canvas canvas = new() { Dock = DockStyle.Fill, BackColor = Color.FromArgb(24, 26, 31) };
-    readonly Strip pads = new() { Dock = DockStyle.Bottom, AutoScroll = true };
-    readonly Strip bar = new() { Dock = DockStyle.Top, Nameplate = "Switchboard", Keys = [("Ctrl+Alt+M", "mutes the mics")] };   // the sound keys are written on the pads
+    readonly Panel deck = new() { Dock = DockStyle.Bottom };   // the soundboard half: its strip, then the pads
+    readonly Strip deckHead = new() { Dock = DockStyle.Top, Nameplate = "Soundboard", Keys = [("Ctrl+Alt+0", "stops the sounds")] };
+    readonly Strip pads = new() { Dock = DockStyle.Fill, AutoScroll = true, WrapContents = true, Plain = true };
+    readonly Divider divider = new() { Dock = DockStyle.Bottom };
+    readonly Strip bar = new() { Dock = DockStyle.Top, Nameplate = "Switchboard", Keys = [("Ctrl+Alt+M", "mutes mics on the board")] };   // the sound keys are written on the pads
     readonly Label hint = new();   // holds the warning of the moment; drawn on the line under the board, not on the strip
 
     internal const string HelpText = """
-        THE BOARD
+        THE SOUNDBOARD (bottom half)
+        Click a pad to play its sound. Click Add sound to make a new pad from any sound or video file.
+        - The three dots on a pad (or a right-click) change its name, its picture or its key, or remove it.
+        - Drag a pad onto another to move it.
+        - The key written on a pad plays it even while a game is on screen.
+        If nobody hears the pads, a red key appears above them: click it.
+
+        STREAMING (OBS, Streamlabs)
+        Usually nothing to set up. They record what your speakers or headset play ("Desktop Audio"), and that
+        includes the pads. Play a pad and watch the Desktop Audio meter move.
+
+        THE BOARD (top half)
         Left: where sound comes from.  Middle: pedals that change it.  Right: where it goes.
         - Add a cable: drag from the round jack on the right edge of a box and drop it on another box.
         - Remove a cable: drag its plug off the box and let go over nothing.
         - Click the lamp on a box to switch it off or on. Drag a pedal's knob to turn it.
-        - Right-click a box or a cable for more.
+        - Right-click a box or a cable for more. The mouse wheel scrolls the board.
 
-        PLAY MUSIC OR SOUNDS OVER YOUR MIC IN A GAME
-        1. Open the music app and start a song. Press Add app sound and pick the app.
-        2. Drag a cable from its box to CABLE Input. Do the same from your Microphone and from the Soundboard.
-        3. In the game (or Steam, or Discord) choose CABLE Output as the microphone.
-        You still hear the music yourself, the same as before. The cable only carries a copy to the game.
-        Do not plug All PC sound into CABLE Input: your team would hear the game and their own voices.
-
-        NO "CABLE INPUT" BOX ON THE RIGHT?
-        It comes from a free driver called VB-CABLE, from vb-audio.com/Cable. Install it, then press Rescan.
-        The install can make the cable your default speaker, and then you hear nothing. If that happens, open
-        Windows' sound settings and choose your own speakers or headset again.
+        SOUNDS OR MUSIC IN VOICE CHAT (Discord, or the voice chat inside a game)
+        Press Voice chat on the top strip: it walks you through it. In short:
+        1. The pads and your microphone are plugged into the box called CABLE Input.
+        2. In Discord or the game, choose CABLE Output as the microphone.
+        Switchboard has to be running for your friends to hear anything, your voice too.
+        For music, press Add app sound, pick the music app, and drag a cable from its box to CABLE Input.
+        Do not plug All PC sound into CABLE Input: your friends would hear the game and their own voices.
 
         KEYS THAT WORK INSIDE A GAME
-        Ctrl+Alt+1 to 9 play a sound.  Ctrl+Alt+0 stops them.  Ctrl+Alt+M mutes or unmutes the microphones.
+        Ctrl+Alt+1 to 9 play the first nine pads.  Ctrl+Alt+0 stops them.
+        Ctrl+Alt+M mutes or unmutes the microphones that have a cable on the board. It does not mute OBS or a
+        program that listens to your microphone directly.
 
         CLOSING THE WINDOW
-        The X hides the window and the cables keep working. To stop, right-click the icon by the clock and choose Exit.
+        The X hides the window and everything keeps working. To get it back, open Switchboard from the Start Menu.
+        To stop, right-click its icon by the clock (it may be under the ^ arrow) and choose Exit.
         """;
 
     void ShowHelp() => MessageBox.Show(this, HelpText, "How Switchboard works");
@@ -73,32 +90,63 @@ sealed partial class MainForm : Form
         board = test ?? new Board(Board.DefaultDir, live: true);
         KeyPreview = true;
         Icon = Skin.AppIcon;
-        ClientSize = new Size(Px(1190), Px(720));   // wide enough for every key on the top strip
-        MinimumSize = new Size(Px(1000), Px(520));   // narrower, and there is no room for a cable to pass beside the pedals
+        ClientSize = new Size(Px(1190), Px(840));   // wide enough for every key on the top strip
+        MinimumSize = new Size(Px(1000), Px(600));   // narrower, and there is no room for a cable to pass beside the pedals
         StartPosition = FormStartPosition.CenterScreen;
-        pads.Height = Px(86);
-        pads.Padding = new Padding(Px(22), Px(9), Px(22), 0);
+        // A laptop at 150% has less room than the window asks for: it must never open with its pads under the taskbar.
+        var room = System.Windows.Forms.Screen.FromPoint(Cursor.Position).WorkingArea.Size;
+        Size = new Size(Math.Min(Width, room.Width), Math.Min(Height, room.Height));
+        deck.Height = Px(Math.Clamp(board.PadsHeight ?? 286, 150, 2000));
+        deckHead.Height = Px(52);
+        divider.Height = Px(9);
+        divider.MinSize = Px(150); divider.MinExtra = Px(200);
+        pads.Padding = new Padding(Px(18), Px(8), Px(8), Px(4));
         bar.Height = Px(56);
 
-        bar.Controls.Add(micButton = BarButton("Mics", "\uE720", _ => ToggleMics(), "Mute or unmute every plugged-in microphone. Ctrl+Alt+M does the same from inside a game."));   // first: the one key that must never be pushed off the strip
-        bar.Controls.Add(BarButton("Help", "\uE897", _ => ShowHelp(), "How the board works, and how to play music or sounds over your mic in a game (F1)."));   // second, so a narrow window never hides it
+        bar.Controls.Add(micButton = BarButton("Mics", "\uE720", _ => ToggleMics(), "Mute or unmute every microphone that has a cable on this board. Ctrl+Alt+M does the same from inside a game. It does not mute OBS, or a program that listens to your microphone directly."));   // first: the one key that must never be pushed off the strip
+        bar.Controls.Add(BarButton("Help", "\uE897", _ => ShowHelp(), "How the pads and the board work (F1)."));   // second, so a narrow window never hides it
+        bar.Controls.Add(BarButton("Voice chat", "\uE8BD", _ => new VoiceChatForm(() => board, Rebuild) { Font = face }.ShowDialog(this), "Make Discord or a game hear your pads as if they came from your microphone. Not needed for streaming."));
         bar.Controls.Add(BarButton("Add app sound", "\uECAA", ShowAppMenu, "Put one program's sound on the board as its own box: a music player, a game, a browser."));
         bar.Controls.Add(BarButton("Add pedal", "\uEC4F", ShowPedalMenu, "Another effect box: volume, voice changer, robot, echo, fuzz, wobble or telephone."));
         bar.Controls.Add(BarButton("Rescan", "\uE72C", _ => Rebuild(), "Look again for headsets, speakers and sound files. Restarts the board: a short gap in the sound."));
-        bar.Controls.Add(BarButton("Add sound", "\uE8B7", ShowSoundMenu, "A new pad from a sound or video file: all of a short one, or a piece you cut out. Files can also be dropped on this window."));
         bar.Controls.Add(themeButton = BarButton("Theme", "\uE790", ShowThemeMenu, "Choose the look. F6 steps to the next one."));
-        bar.Controls.Add(BarButton("Note", "\uE70F", _ => TakeNote(), "Save a line about what is on screen (F2)."));
-        Controls.Add(canvas);   // added first so it takes the space the docked bars leave
-        Controls.Add(pads);
+
+        deckHead.Controls.Add(BarButton("Stop", "\uE71A", _ => StopSounds(), "Stop every sound that is playing. Ctrl+Alt+0 does the same from inside a game."));
+        deckHead.Controls.Add(BarButton("Add sound", "\uE710", ShowSoundMenu, "A new pad from a sound or video file: all of a short one, or a piece you cut out. Files can also be dropped on this window."));
+        padsVolume.Size = new Size(Px(150), Px(38));
+        padsVolume.Value = board.PadsVolume;
+        padsVolume.Moved += () => board.PadsVolume = padsVolume.Value;
+        padsVolume.Released += () => board.SavePadsVolume();
+        tips.SetToolTip(padsVolume, "How loud the pads are. Drag left for quieter.");
+        deckHead.Controls.Add(padsVolume);
+        deckHead.Controls.Add(fixButton = BarButton("Nobody hears the pads: click to fix", "", _ => HearPads(), "The pads are not plugged into the speakers or headset this PC plays on. Click, and they are."));
+        fixButton.Visible = false;
+        foreach (Control c in deckHead.Controls) c.Margin = new Padding(3, 6, 3, 0);
+        deck.Controls.Add(pads);       // added first so it takes the space its strip leaves
+        deck.Controls.Add(deckHead);
+        Controls.Add(canvas);   // added first so it takes the space the docked parts leave
+        Controls.Add(divider);
+        Controls.Add(deck);
         Controls.Add(bar);
 
         canvas.Paint += (_, e) => { long t0 = Stopwatch.GetTimestamp(); Draw(e.Graphics); drawTicks += Stopwatch.GetTimestamp() - t0; draws++; };
         canvas.MouseDown += (_, e) => OnDown(e);
         canvas.MouseMove += (_, e) => OnMove(e);
         canvas.MouseUp += (_, e) => OnUp(e);
+        // The wheel goes to whatever is under the mouse on most PCs and to the control with the keyboard on some: both end up here.
+        MouseEventHandler wheel = (_, e) =>
+        {
+            if (e is HandledMouseEventArgs { Handled: true } || !canvas.ClientRectangle.Contains(canvas.PointToClient(Cursor.Position))) return;
+            ScrollBoard(-e.Delta * Px(70) / 120);
+            if (e is HandledMouseEventArgs h) h.Handled = true;
+        };
+        canvas.MouseWheel += wheel; MouseWheel += wheel;
+        divider.SplitterMoved += (_, _) => { if (!headless) board.PadsHeight = (int)(deck.Height / S); };
         WireBoardTips();
         meters.Tick += (_, _) =>
         {
+            // A cable held near the top or bottom edge pulls the board along, to reach a box that is out of sight.
+            if (dragFrom != null || pinCable != null) ScrollBoard(mouse.Y < Px(40) ? -Px(14) : mouse.Y > canvas.Height - Px(46) ? Px(14) : 0);
             // Behind another window (a game) it draws 10 pictures a second, not 30: the motion keeps its speed, the cost drops.
             if (Visible && WindowState != FormWindowState.Minimized && (ActiveForm == this || ++idle % 3 == 0)) { AnimateByClock(); canvas.Invalidate(); }
             ReloadIfChangedOutside(); ShowMicState(); ShowPads();
@@ -107,7 +155,7 @@ sealed partial class MainForm : Form
         AllowDrop = true;
         DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
         DragDrop += (_, e) => { if (e.Data?.GetData(DataFormats.FileDrop) is string[] files) AddFiles(files); };
-        FormClosed += (_, _) => { board.Dispose(); tray?.Dispose(); };
+        FormClosed += (_, _) => { board.Dispose(); tray?.Dispose(); watch?.Dispose(); };
         LoadThemes();
         BuildPads();
         if (headless) return;
@@ -120,6 +168,20 @@ sealed partial class MainForm : Form
         tray = new NotifyIcon { Icon = new Icon(Skin.AppIcon, SystemInformation.SmallIconSize),Text = "Switchboard", Visible = true, ContextMenuStrip = menu };
         tray.DoubleClick += (_, _) => ShowWindow();
         ShowMicState();
+        // A headset plugged in or pulled out: Windows says so, and a moment later the board is read again by itself.
+        var settle = new System.Windows.Forms.Timer { Interval = 1500 };
+        settle.Tick += (_, _) =>
+        {
+            if (IsDisposed) { settle.Stop(); return; }
+            if (dragFrom != null || knobNode != null || litPads.Count > 0) return;   // busy this second: the timer asks again
+            settle.Stop();
+            if (!board.DevicesChanged()) { BuildPads(); canvas.Invalidate(); }   // only which speaker Windows plays on changed: the warnings are read again
+            // Reading the devices again cuts every sound for a moment. With a voice or an app on the board that is hers to choose.
+            else if (board.Quiet) Rebuild();
+            else { devicesNote = "A sound device was plugged in or pulled out: press Rescan to see it (a short gap in the sound).  "; BuildPads(); }
+        };
+        try { watch = new DeviceWatch(() => { try { BeginInvoke(() => { settle.Stop(); settle.Start(); }); } catch (InvalidOperationException) { } }); }
+        catch (Exception) { }   // no audio service: the Rescan key is still there
         // A second start of the app sets "wake": bring this window back instead of running twice. --quit sets "quit".
         On(wake, ShowWindow);
         On(quit, Exit);
@@ -128,6 +190,18 @@ sealed partial class MainForm : Form
             if (signal != null)
                 ThreadPool.RegisterWaitForSingleObject(signal, (_, _) => { try { BeginInvoke(act); } catch (InvalidOperationException) { } }, null, -1, false);
         }
+    }
+
+    readonly DeviceWatch? watch;
+    string devicesNote = "";   // a device came or went while the board was in use: said on the line under the board until Rescan
+
+    /// <summary>A short window gives the board what it needs first: the soundboard shrinks before the board becomes a slit.</summary>
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (WindowState == FormWindowState.Minimized || deck == null) return;
+        int room = ClientSize.Height - bar.Height - divider.Height - Px(230);
+        if (deck.Height > room) deck.Height = Math.Max(Px(150), room);
     }
 
     void Exit() { exiting = true; Close(); }
@@ -168,23 +242,6 @@ sealed partial class MainForm : Form
         return b;
     }
 
-    void PlayPad(int index) { board.Play(index); litPads.Add(index); lastHit = Environment.TickCount64; }
-    void StopSounds() { board.Soundboard.StopAll(); litPads.Clear(); }
-
-    /// <summary>A pad that was hit stays lit, and swells with the sound, until the soundboard has gone quiet.</summary>
-    void ShowPads()
-    {
-        float level = MathF.Sqrt(Math.Min(1, board.Soundboard.Peak));
-        if (level < 0.02f && Environment.TickCount64 - lastHit > 400) litPads.Clear();
-        for (int i = 0; i < padButtons.Count; i++)
-        {
-            var b = padButtons[i];
-            bool lit = litPads.Contains(i);
-            if (lit && Math.Abs(b.Level - level) > 0.02f) { b.Level = level; b.Invalidate(); }
-            b.SetLit(lit);
-        }
-    }
-
     protected override bool ShowWithoutActivation => headless && !demo;   // a test's window must not take the keyboard from a game
 
     void ShowWindow()
@@ -202,7 +259,7 @@ sealed partial class MainForm : Form
             e.Cancel = true;
             Hide();
             if (!toldAboutTray)
-                tray.ShowBalloonTip(4000, "Switchboard is still running", "Your cables keep working. To stop it, right-click this icon and choose Exit.", ToolTipIcon.Info);
+                tray.ShowBalloonTip(4000, "Switchboard is still running", "Your pads and cables keep working. Open it again from the Start Menu. To stop it, right-click this icon and choose Exit.", ToolTipIcon.Info);
             toldAboutTray = true;
         }
         base.OnFormClosing(e);
@@ -213,8 +270,10 @@ sealed partial class MainForm : Form
     {
         if (headless) return;
         dragFrom = knobNode = null;
+        devicesNote = "";
         board.Dispose();
         board = new Board(Board.DefaultDir, live: true);
+        padsVolume.Value = board.PadsVolume; padsVolume.Invalidate();
         BuildPads();
         canvas.Invalidate();
     }
@@ -233,124 +292,29 @@ sealed partial class MainForm : Form
         catch (IOException) { }   // being written this instant: look again in a second
     }
 
-    void BuildPads()
-    {
-        pads.Controls.Clear();
-        padButtons.Clear(); litPads.Clear();
-        for (int i = 0; i < board.Sounds.Length; i++)
-        {
-            int index = i;
-            string name = Path.GetFileNameWithoutExtension(board.Sounds[i]);
-            if (name.StartsWith($"{i + 1} ")) name = name[(i + 1).ToString().Length..].Trim();   // the number is on the pad already
-            var b = new SkinButton { Kind = Kind.Pad, Text = name, Glyph = (i + 1).ToString(), Keys = i >= 9 ? "click only" : deadKeys.Contains(i) ? "key taken: click" : $"Ctrl+Alt+{i + 1}", AutoSize = true, Margin = new Padding(0, 0, Px(8), 0) };
-            b.Click += (_, _) => PlayPad(index);
-            b.MouseUp += (_, e) => { if (e.Button == MouseButtons.Right) ShowPadMenu(b, index); };
-            tips.SetToolTip(b, "Right-click to rename, move or remove this sound.");
-            pads.Controls.Add(b);
-            padButtons.Add(b);
-        }
-        var stop = new SkinButton { Kind = Kind.StopPad, Text = "Stop", Keys = deadKeys.Contains(9) ? "key taken: click" : "Ctrl+Alt+0", AutoSize = true };
-        stop.Click += (_, _) => StopSounds();
-        pads.Controls.Add(stop);
-        var more = BarButton("Add sound", "\uE710", ShowSoundMenu, "A new pad from a sound or video file.");
-        more.Margin = new Padding(Px(12), Px(12), 0, 0);
-        pads.Controls.Add(more);
-        bool cable = board.Engine.Nodes.Any(n => !n.HasOut && n.Title.Contains("cable", StringComparison.OrdinalIgnoreCase));
-        // The keys themselves are drawn as keycaps on the strip. Words appear here only when something is wrong.
-        hint.Text = soundNote + (cable || demo ? "" : "  No virtual cable found: press Help.")
-            + (deadKeys.Contains(10) ? "  Another program has Ctrl+Alt+M: use the Mics key here." : "")
-            + (deadKeys.Any(k => k < 10) ? "  Another program has the keys marked \"key taken\"." : "");
-        StyleButtons();
-        ShowMicState();
-    }
-
-    // ---- adding, cutting and arranging the sounds ----
-
-    string soundNote = "";   // why the last sound was not added, shown on the top strip
-
-    void ShowSoundMenu(Button anchor)
-    {
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("Add sound or video files...", null, (_, _) =>
-        {
-            using var pick = new OpenFileDialog { Filter = Clips.Pick, Multiselect = true, Title = "Add sounds" };
-            if (pick.ShowDialog(this) == DialogResult.OK) AddFiles(pick.FileNames);
-        });
-        menu.Items.Add("Cut a piece out of a sound or video...", null, (_, _) => OpenCutter(null));
-        menu.Items.Add("Open the sounds folder", null, (_, _) => Process.Start("explorer.exe", board.SoundsDir));
-        menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
-        if (anchor.Parent == pads) menu.Show(anchor, Point.Empty, ToolStripDropDownDirection.AboveRight);
-        else menu.Show(anchor, new Point(0, anchor.Height));
-    }
-
-    /// <summary>A sound of half a minute or less becomes a pad as it is. Anything longer opens in the cutter, to choose the piece.</summary>
-    internal void AddFiles(string[] files)
-    {
-        soundNote = "";
-        foreach (string f in files.Where(f => !string.IsNullOrEmpty(f)))
-            try
-            {
-                if (Clips.Seconds(f) <= 30) board.AddSound(f);
-                else OpenCutter(f);
-            }
-            catch (Exception e) { soundNote += $"Not added: {Path.GetFileName(f)} ({e.Message})  "; }   // whatever Windows' decoder says about a file it cannot read
-        BuildPads();
-    }
-
-    void OpenCutter(string? file) =>
-        new ClipForm((data, name) =>
-        {
-            string made = Path.GetFileNameWithoutExtension(board.AddSound(data, name));
-            int n = board.Sounds.Length;
-            BuildPads();
-            return $"Added \"{made}\" as pad {n}" + (n <= 9 ? $": Ctrl+Alt+{n} plays it." : ".");
-        }, file) { Font = face }.Show(this);
-
-    void ShowPadMenu(Control pad, int index)
-    {
-        if (index >= board.Sounds.Length) return;
-        string file = board.Sounds[index];
-        // Found again by its file when the choice is made: the pads may have changed while the menu was open.
-        void Do(Action<int> act)
-        {
-            int now = Array.IndexOf(board.Sounds, file);
-            soundNote = "";
-            try { if (now >= 0) act(now); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or OperationCanceledException) { soundNote = e.Message + "  "; }
-            BuildPads();
-        }
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("Rename...", null, (_, _) => { if (Ask("The name of this sound", Path.GetFileNameWithoutExtension(file)) is { Length: > 0 } name) Do(n => board.RenameSound(n, name)); });
-        menu.Items.Add("Move left", null, (_, _) => Do(n => board.MoveSound(n, -1))).Enabled = index > 0;
-        menu.Items.Add("Move right", null, (_, _) => Do(n => board.MoveSound(n, 1))).Enabled = index < board.Sounds.Length - 1;
-        menu.Items.Add("Cut a piece out of it...", null, (_, _) => OpenCutter(file));
-        menu.Items.Add("Remove (to the Recycle Bin)", null, (_, _) => Do(_ =>
-        {
-            Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(file, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-            board.ReloadSounds();
-        }));
-        menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
-        menu.Show(pad, Point.Empty, ToolStripDropDownDirection.AboveRight);
-    }
-
-    // ---- hotkeys that work from inside a game: Ctrl+Alt+1..9 sounds, Ctrl+Alt+0 stop, Ctrl+Alt+M microphones ----
+    // ---- hotkeys that work from inside a game: Ctrl+Alt+1..9 sounds, Ctrl+Alt+0 stop, Ctrl+Alt+M microphones, and a pad's own key ----
 
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    const uint NoRepeat = 0x4000;   // a key held down plays its sound once, not thirty times a second
+    const int OwnKeys = 100;        // hotkey id of the key a person chose for pad 0; pad 1 is 101, and so on
 
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
         if (headless) return;
-        keysAsked = false; deadKeys.Clear();   // a new window handle holds no keys
+        keysAsked = false; deadKeys.Clear(); ownKeys.Clear();   // a new window handle holds no keys
         GrabKeys();
+        BuildPads();   // the pads' own keys can only be asked for once there is a window
         if (deadKeys.Count == 0) return;
         // Straight after an install the copy being replaced can still hold the keys for a moment: ask once more.
         var again = new System.Windows.Forms.Timer { Interval = 2000 };
-        again.Tick += (_, _) => { again.Dispose(); if (!IsDisposed) GrabKeys(); };
+        again.Tick += (_, _) => { again.Dispose(); if (!IsDisposed) { GrabKeys(); BuildPads(); } };
         again.Start();
     }
 
-    readonly HashSet<int> deadKeys = [];   // hotkey ids another program holds: 0..8 the pads, 9 stop, 10 the microphones
+    readonly HashSet<int> deadKeys = [];   // hotkey ids another program holds: 0..8 the pads, 9 stop, 10 the microphones, 100 and up a pad's own key
+    readonly List<int> ownKeys = [];       // the ids of pads' own keys that were asked for
 
     void GrabKeys()
     {
@@ -360,7 +324,7 @@ sealed partial class MainForm : Form
         {
             if (!first && !deadKeys.Contains(id)) continue;   // already ours
             uint key = id < 9 ? (uint)Keys.D1 + (uint)id : id == 9 ? (uint)Keys.D0 : (uint)Keys.M;
-            if (RegisterHotKey(Handle, id, 0x1 | 0x2, key)) deadKeys.Remove(id); else deadKeys.Add(id);   // Alt | Ctrl
+            if (RegisterHotKey(Handle, id, 0x1 | 0x2 | NoRepeat, key)) deadKeys.Remove(id); else deadKeys.Add(id);   // Alt | Ctrl
         }
         keysTaken = deadKeys.Count > 0;
         if (first ? keysTaken : !deadKeys.SetEquals(before)) BuildPads();
@@ -372,7 +336,7 @@ sealed partial class MainForm : Form
         if (m.Msg == 0x0312)   // WM_HOTKEY
         {
             int id = (int)m.WParam;
-            if (id < 9) PlayPad(id); else if (id == 9) StopSounds(); else ToggleMics();
+            if (id >= OwnKeys) PlayPad(id - OwnKeys); else if (id < 9) PlayPad(id); else if (id == 9) StopSounds(); else ToggleMics();
         }
         base.WndProc(ref m);
     }
@@ -402,4 +366,18 @@ sealed partial class MainForm : Form
         menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
         menu.Show(anchor, new Point(0, anchor.Height));
     }
+}
+
+/// <summary>Tells the window when Windows gains or loses a sound device. The call comes on a thread of Windows' own.</summary>
+sealed class DeviceWatch : NAudio.CoreAudioApi.Interfaces.IMMNotificationClient, IDisposable
+{
+    readonly NAudio.CoreAudioApi.MMDeviceEnumerator devices = new();
+    readonly Action changed;
+    public DeviceWatch(Action changed) { this.changed = changed; devices.RegisterEndpointNotificationCallback(this); }
+    public void OnDeviceStateChanged(string deviceId, NAudio.CoreAudioApi.DeviceState newState) => changed();
+    public void OnDeviceAdded(string pwstrDeviceId) => changed();
+    public void OnDeviceRemoved(string deviceId) => changed();
+    public void OnDefaultDeviceChanged(NAudio.CoreAudioApi.DataFlow flow, NAudio.CoreAudioApi.Role role, string defaultDeviceId) => changed();
+    public void OnPropertyValueChanged(string pwstrDeviceId, NAudio.CoreAudioApi.PropertyKey key) { }
+    public void Dispose() { try { devices.UnregisterEndpointNotificationCallback(this); } catch (Exception) { } devices.Dispose(); }
 }

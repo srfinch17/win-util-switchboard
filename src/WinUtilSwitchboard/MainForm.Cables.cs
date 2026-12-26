@@ -35,7 +35,7 @@ sealed partial class MainForm
             start.Y += Fan(Array.IndexOf(outs, c), outs.Length); start.X += PlugLength;
             end.Y += Fan(Array.IndexOf(ins, c), ins.Length); end.X -= PlugLength;
             var pins = board.Note(c)?.Pins is { Count: > 0 } saved
-                ? saved.Where(p => p is { Length: 2 }).Select(p => new PointF(p[0] * canvas.Width, p[1] * S)).ToList()
+                ? saved.Where(p => p is { Length: 2 }).Select(PinPoint).ToList()
                 : Around(c, start, end, i);
             paths[c] = pins.Count == 0 ? Droop(start, end) : Through(start, pins, end);
         }
@@ -309,7 +309,7 @@ sealed partial class MainForm
                 foreach (var p in pins.Where(p => p is { Length: 2 }))
                 {
                     // a cable clip: a small ring the cable is held by
-                    float x = p[0] * canvas.Width, y = p[1] * s, rad = 4.5f * s;
+                    float x = PinPoint(p).X, y = PinPoint(p).Y, rad = 4.5f * s;
                     using var clip = new Pen(t.JackRing, 1.8f * s);
                     using var hole = new SolidBrush(Themes.Alpha(t.JackHole, 0.75f));
                     g.FillEllipse(hole, x - rad, y - rad, rad * 2, rad * 2);
@@ -351,7 +351,7 @@ sealed partial class MainForm
         foreach (var c in board.Engine.Cables)
             if (board.Note(c)?.Pins is { } pins)
                 for (int i = 0; i < pins.Count; i++)
-                    if (pins[i] is { Length: 2 } pin && Sq(p, new PointF(pin[0] * canvas.Width, pin[1] * S)) < Px(9) * Px(9)) return (c, i);
+                    if (pins[i] is { Length: 2 } pin && Sq(p, PinPoint(pin)) < Px(9) * Px(9)) return (c, i);
         return null;
     }
 
@@ -369,13 +369,14 @@ sealed partial class MainForm
     int NearestPiece(Cable c, PointF p) =>
         paths.TryGetValue(c, out var pts) ? Enumerable.Range(0, pts.Length).MinBy(i => Sq(p, pts[i])) : 0;
 
-    float[] ToPin(PointF p) => [p.X / Math.Max(1, canvas.Width), p.Y / S];
+    float[] ToPin(PointF p) => [p.X / Math.Max(1, canvas.Width), (p.Y + scrollY) / S];
 
     internal void OnDown(MouseEventArgs e)
     {
         mouse = e.Location;
         if (e.Button == MouseButtons.Right)
         {
+            if (InBand(e.Location)) return;
             if (PinAt(e.Location) is { } onPin) { ShowCableMenu(onPin.Cable, onPin.Pin, e.Location); return; }
             var hit = rects.FirstOrDefault(p => p.Value.Contains(e.Location)).Key;
             if (hit != null) ShowNodeMenu(hit, e.Location);
@@ -383,6 +384,14 @@ sealed partial class MainForm
             return;
         }
         if (e.Button != MouseButtons.Left) return;
+        if (Thumb() is { Height: > 0 } thumb && e.X >= thumb.Left - Px(4))
+        {
+            // on the thumb: take hold of it. Above or below it: a page that way.
+            if (e.Y >= thumb.Top && e.Y <= thumb.Bottom) thumbGrip = (int)(e.Y - thumb.Top);
+            else ScrollBoard((e.Y < thumb.Top ? -1 : 1) * canvas.Height * 3 / 4);
+            return;
+        }
+        if (InBand(e.Location)) return;
         // The nearest jack wins: in a narrow window a source's jack and a pedal's jack are only a few pixels apart.
         var jack = rects.SelectMany(p => new[] { (Node: p.Key, At: OutJack(p.Value), Out: true, Has: p.Key.HasOut), (Node: p.Key, At: InJack(p.Value), Out: false, Has: p.Key.HasIn) })
             .Where(j => j.Has && Near(e.Location, j.At)).OrderBy(j => Sq(e.Location, j.At)).FirstOrDefault();
@@ -424,7 +433,7 @@ sealed partial class MainForm
         if (note.Pins is not { Count: > 0 })
             note.Pins = paths.TryGetValue(cable, out var pts)
                 ? Around(cable, pts[0], pts[^1], Array.IndexOf(board.Engine.Cables, cable)).Select(ToPin).ToList() : [];
-        int index = note.Pins.Count(p => p is { Length: 2 } && NearestPiece(cable, new PointF(p[0] * canvas.Width, p[1] * S)) < piece);
+        int index = note.Pins.Count(p => p is { Length: 2 } && NearestPiece(cable, PinPoint(p)) < piece);
         note.Pins.Insert(index, ToPin(at));
         pinCable = cable; pinIndex = index;
     }
@@ -432,6 +441,12 @@ sealed partial class MainForm
     internal void OnMove(MouseEventArgs e)
     {
         mouse = e.Location;
+        if (thumbGrip is { } grip && Thumb() is { Height: > 0 } thumb)
+        {
+            float top = Px(40), track = canvas.Height - top - face.Height - Px(18) - thumb.Height;
+            ScrollBoard((int)((e.Y - grip - top) / Math.Max(1, track) * (boardTall - canvas.Height)) - scrollY);
+            return;
+        }
         // A knob turns as the mouse is dragged right or up, and back as it is dragged left or down.
         if (knobNode != null) knobNode.Value = Math.Clamp(knobValue + ((e.X - knobFrom.X) - (e.Y - knobFrom.Y)) / (float)Px(140), 0, 1);
         if (grab is { } g && Sq(e.Location, g.At) > Px(4) * Px(4)) PinGrabbed();   // a click alone changes nothing
@@ -468,7 +483,7 @@ sealed partial class MainForm
             note.Tag = carried.Tag; note.Look = carried.Look; note.Pins = target == carriedTo ? carried.Pins : null;
             board.SaveNotes();
         }
-        dragFrom = null; carried = null; carriedTo = null; grab = null;
+        dragFrom = null; carried = null; carriedTo = null; grab = null; thumbGrip = null;
         if (pinCable != null) { board.SaveNotes(); pinCable = null; }
         if (knobNode != null) { board.SaveKnobs(); knobNode = null; }
         canvas.Invalidate();

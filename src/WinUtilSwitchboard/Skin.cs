@@ -54,6 +54,7 @@ sealed class Strip : FlowLayoutPanel
     public string? Nameplate;
     public (string Key, string Does)[] Keys = [];
     public Font? HeadFont;
+    public bool Plain;   // no bevel and no screws: the pads' own area, which scrolls
 
     public Strip() { DoubleBuffered = true; ResizeRedraw = true; WrapContents = false; }
 
@@ -63,6 +64,7 @@ sealed class Strip : FlowLayoutPanel
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.AntiAlias;
         g.Clear(t.Bar);
+        if (Plain) return;
         bool light = Themes.Luminance(t.Bar) > 0.3;
         // bevel: a line of light on the upper edge, of shade on the lower
         using (var hi = new Pen(Color.FromArgb(light ? 90 : 38, 255, 255, 255), s)) g.DrawLine(hi, 0, s / 2, Width, s / 2);
@@ -114,17 +116,21 @@ sealed class Strip : FlowLayoutPanel
     }
 }
 
-enum Kind { Tool, Pad, StopPad }
+enum Kind { Tool, Pad, AddPad }
 
 /// <summary>
-/// A control on a strip. A Tool is a raised key with its picture in a round well. A Pad is a drum pad: its hotkey
-/// number in a ring, the sound's name, and a glow in the sound-effects colour while that sound is playing.
+/// A control on a strip. A Tool is a raised key with its picture in a round well. A Pad is a drum pad: a picture of
+/// its sound on a dark screen, the sound's name, its key, and a glow in the sound-effects colour while it plays.
 /// </summary>
 sealed class SkinButton : Button
 {
     public Kind Kind;
-    public string Glyph = "";     // Segoe MDL2 Assets picture on a Tool; the number on a Pad
+    public string Glyph = "";     // Segoe MDL2 Assets picture on a Tool
+    public string? Icon;          // a Pad: one emoji
+    public float[]? Wave;         // a Pad with no picture: the shape of its sound, 0 to 1
     public string Keys = "";      // "Ctrl+Alt+1" under a pad's name
+    public bool KeyTaken;         // another program has that key: said in the warning colour
+    public bool DropHere;         // a pad being dragged would land here
     public Color? Lamp;           // a Tool with a lamp in place of its picture (the microphones key)
     public float Level;           // a Pad: how loud its sound is right now, 0 to 1
     bool over, down;
@@ -140,14 +146,17 @@ sealed class SkinButton : Button
 
     float S => DeviceDpi / 96f;
 
+    /// <summary>The corner of a pad that opens its menu with a plain click, for people who never right-click.</summary>
+    public Rectangle MenuCorner => new(Width - (int)(36 * S), 0, (int)(36 * S), (int)(30 * S));
+
     public override Size GetPreferredSize(Size proposed)
     {
+        if (Kind != Kind.Tool) return new Size((int)(138 * S), (int)(104 * S));
         string shown = Skin.Theme.Caps ? Text.ToUpperInvariant() : Text;
-        var size = TextRenderer.MeasureText(shown, Font);
-        return Kind == Kind.Tool
-            ? new Size(size.Width + (int)(52 * S), (int)(38 * S))
-            : new Size(Math.Max((int)(132 * S), size.Width + (int)(84 * S)), (int)(62 * S));   // room for the bold name beside the number
+        return new Size(TextRenderer.MeasureText(shown, Font).Width + (int)(52 * S), (int)(38 * S));
     }
+
+    static readonly Font emoji = new("Segoe UI Emoji", 21f), icons = new("Segoe MDL2 Assets", 9.5f), plus = new("Segoe MDL2 Assets", 17f);
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -156,8 +165,8 @@ sealed class SkinButton : Button
         g.TextRenderingHint = TextRenderingHint.AntiAlias;
         g.Clear(t.Bar);
         bool pad = Kind != Kind.Tool;
-        Color accent = Kind == Kind.StopPad ? t.Bad : Kind == Kind.Pad ? t.Sounds : Lamp ?? t.Accent;
-        bool glow = pad && (lit || down);
+        Color accent = Kind == Kind.Pad ? t.Sounds : Lamp ?? t.Accent;
+        bool glow = Kind == Kind.Pad && (lit || down);
         Color face = t.Button;
         if (glow) face = Themes.Blend(face, accent, 0.22f + 0.25f * Level);
         else if (down) face = Themes.Blend(face, Color.Black, 0.2f);
@@ -165,61 +174,142 @@ sealed class SkinButton : Button
 
         var r = new RectangleF(2 * s, 2 * s + (down ? 1.5f * s : 0), Width - 4 * s, Height - 7 * s);
         float round = (pad ? 9 : 7) * s;
+        using var path = Skin.Rounded(r, round);
+        using var mid = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        using var text = new SolidBrush(t.ButtonText);
+        using var line = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+        string shown = t.Caps ? Text.ToUpperInvariant() : Text;
+
+        if (Kind == Kind.AddPad)
+        {
+            // not a pad yet: an empty place, drawn as a dashed outline
+            using var dash = new Pen(Themes.Alpha(t.BarText, over ? 0.9f : 0.5f), 1.5f * s) { DashPattern = [4, 3] };
+            if (over || down) using (var fill = new SolidBrush(Themes.Alpha(t.Button, 0.6f))) g.FillPath(fill, path);
+            g.DrawPath(dash, path);
+            using var ink = new SolidBrush(Themes.Alpha(t.BarText, over ? 1f : 0.75f));
+            g.DrawString("\uE710", plus, ink, new RectangleF(r.X, r.Y, r.Width, r.Height - 22 * s), mid);
+            g.DrawString(shown, Font, ink, new RectangleF(r.X, r.Bottom - 34 * s, r.Width, 24 * s), mid);
+            return;
+        }
+
         if (glow)
             for (int i = 3; i >= 1; i--)
                 using (var halo = new Pen(Themes.Alpha(accent, (0.10f + 0.12f * Level) * Math.Max(0.5f, t.Glow)), i * 2.5f * s))
                 using (var around = Skin.Rounded(r, round)) g.DrawPath(halo, around);
         using (var under = Skin.Rounded(new RectangleF(r.X, r.Y + (down ? 1.5f : 3.5f) * s, r.Width, r.Height), round))
         using (var dark = new SolidBrush(Color.FromArgb(120, 0, 0, 0))) g.FillPath(dark, under);
-        using var path = Skin.Rounded(r, round);
         using (var fill = new LinearGradientBrush(RectangleF.Inflate(r, 1, 1), Themes.Blend(face, Color.White, 0.12f), Themes.Blend(face, Color.Black, 0.16f), 90f)) g.FillPath(fill, path);
-        using (var edge = new Pen(glow ? accent : Themes.Blend(t.Button, t.ButtonText, Focused ? 0.7f : 0.35f), (glow ? 1.6f : 1f) * s)) g.DrawPath(edge, path);
+        using (var edge = new Pen(glow || DropHere ? accent : Themes.Blend(t.Button, t.ButtonText, Focused ? 0.7f : 0.35f), (glow ? 1.6f : DropHere ? 3f : 1f) * s)) g.DrawPath(edge, path);
         using (var shine = new Pen(Color.FromArgb(55, 255, 255, 255), s)) g.DrawLine(shine, r.Left + round, r.Top + 1.2f * s, r.Right - round, r.Top + 1.2f * s);
 
-        // the round well on the left: a picture, a lamp, or the pad's number
-        float d = (pad ? 34 : 24) * s, cy = r.Top + r.Height / 2;
-        var well = new RectangleF(r.Left + (pad ? 10 : 7) * s, cy - d / 2, d, d);
-        using (var hole = new SolidBrush(t.Well)) g.FillEllipse(hole, well);
-        Color ink = Skin.OnWell(accent);
-        using var inkBrush = new SolidBrush(glow ? Themes.Blend(ink, Color.White, 0.4f) : ink);
-        using var mid = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        Color ink0 = Skin.OnWell(accent);
+        using var inkBrush = new SolidBrush(glow ? Themes.Blend(ink0, Color.White, 0.4f) : ink0);
         if (pad)
         {
-            using (var ring = new Pen(ink, (glow ? 2.4f : 1.6f) * s)) g.DrawEllipse(ring, well);
-            if (Kind == Kind.StopPad) g.FillRectangle(inkBrush, well.X + d * 0.34f, well.Y + d * 0.34f, d * 0.32f, d * 0.32f);
-            else
+            // the screen: a picture of the sound, or the shape of its wave when its name gave no picture
+            var screen = new RectangleF(r.Left + 7 * s, r.Top + 7 * s, r.Width - 14 * s, 48 * s);
+            using (var glass = Skin.Rounded(screen, 5 * s))
+            using (var hole = new SolidBrush(t.Well)) g.FillPath(hole, glass);
+            if (Icon != null) g.DrawString(Icon, emoji, inkBrush, new RectangleF(screen.X, screen.Y + 2 * s, screen.Width, screen.Height), mid);
+            else if (Wave is { Length: > 0 } wave)
             {
-                using var number = new Font(Font.FontFamily, Font.Size * 1.5f, FontStyle.Bold);
-                g.DrawString(Glyph, number, inkBrush, new RectangleF(well.X, well.Y + s, d, d), mid);
+                float step = (screen.Width - 24 * s) / wave.Length, cy = screen.Top + screen.Height / 2;
+                using var bar = new Pen(inkBrush.Color, Math.Max(1.5f * s, step * 0.55f)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                for (int i = 0; i < wave.Length; i++)
+                {
+                    float x = screen.Left + 12 * s + (i + 0.5f) * step, h = Math.Max(1.5f * s, wave[i] * (screen.Height / 2 - 8 * s));
+                    g.DrawLine(bar, x, cy - h, x, cy + h);
+                }
             }
+            else g.DrawString("\uE8D6", plus, inkBrush, screen, mid);   // not read yet: a note
+            if (over)
+            {
+                // three dots in the corner: the menu, for a plain click
+                using var dots = new SolidBrush(Themes.Alpha(Color.White, 0.8f));
+                for (int i = 0; i < 3; i++) g.FillEllipse(dots, screen.Right - (19 - i * 6) * s, screen.Top + 6 * s, 3.2f * s, 3.2f * s);
+            }
+            using var bold = new Font(Font, FontStyle.Bold);
+            using var small = new Font(Font.FontFamily, Font.Size * 0.8f);
+            using var centre = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+            Color quiet = KeyTaken && Themes.Contrast(t.Warn, face) >= 3 ? t.Warn : Themes.Blend(t.ButtonText, t.Button, 0.35f);
+            using var dim = new SolidBrush(quiet);
+            float top = screen.Bottom + 2 * s, left = r.Left + 5 * s, wide = r.Width - 10 * s;
+            bool keyed = Keys.Length > 0;
+            g.DrawString(shown, bold, text, new RectangleF(left, top + (keyed ? 0 : 7 * s), wide, bold.Height + 2 * s), centre);
+            if (keyed) g.DrawString(Keys, small, dim, new RectangleF(left, top + bold.Height + s, wide, small.Height + s), centre);
+            return;
         }
-        else if (Lamp is { } lamp)
+
+        // the round well on the left: a picture or a lamp
+        float d = 24 * s, wy = r.Top + r.Height / 2;
+        var well = new RectangleF(r.Left + 7 * s, wy - d / 2, d, d);
+        using (var hole = new SolidBrush(t.Well)) g.FillEllipse(hole, well);
+        if (Lamp is { } lamp)
         {
             var bulb = RectangleF.Inflate(well, -6 * s, -6 * s);
             using (var halo = new SolidBrush(Themes.Alpha(lamp, 0.35f))) g.FillEllipse(halo, RectangleF.Inflate(bulb, 3.5f * s, 3.5f * s));
             using (var on = new SolidBrush(lamp)) g.FillEllipse(on, bulb);
             using (var spark = new SolidBrush(Color.FromArgb(170, 255, 255, 255))) g.FillEllipse(spark, bulb.X + bulb.Width * 0.2f, bulb.Y + bulb.Height * 0.16f, bulb.Width * 0.32f, bulb.Height * 0.32f);
         }
-        else
-        {
-            using var icons = new Font("Segoe MDL2 Assets", 9.5f);
-            g.DrawString(Glyph, icons, inkBrush, new RectangleF(well.X, well.Y + s, d, d), mid);
-        }
+        else g.DrawString(Glyph, icons, inkBrush, new RectangleF(well.X, well.Y + s, d, d), mid);
+        float from = well.Right + 6 * s;
+        g.DrawString(shown, Font, text, new RectangleF(from, r.Top, r.Right - from - 6 * s, r.Height), line);
+    }
+}
 
-        string shown = t.Caps ? Text.ToUpperInvariant() : Text;
-        using var text = new SolidBrush(t.ButtonText);
-        using var line = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-        float left = well.Right + (pad ? 9 : 6) * s;
-        var where = new RectangleF(left, r.Top, r.Right - left - 6 * s, r.Height);
-        if (pad && Keys.Length > 0)
-        {
-            using var bold = new Font(Font, FontStyle.Bold);
-            using var small = new Font(Font.FontFamily, Font.Size * 0.8f);
-            using var dim = new SolidBrush(Themes.Blend(t.ButtonText, t.Button, 0.35f));
-            float top = cy - (bold.Height + small.Height) / 2f;
-            g.DrawString(shown, bold, text, new RectangleF(left, top, where.Width, bold.Height), line);
-            g.DrawString(Keys, small, dim, new RectangleF(left, top + bold.Height, where.Width, small.Height), line);
-        }
-        else g.DrawString(shown, Font, text, where, line);
+/// <summary>A small slider on a strip: how loud the pads are.</summary>
+sealed class Fader : Control
+{
+    public float Value = 1;
+    public event Action? Moved, Released;
+
+    public Fader() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true); Cursor = Cursors.Hand; }
+
+    float S => DeviceDpi / 96f;
+    float Left0 => 36 * S;
+    float Right0 => Width - 12 * S;
+
+    void Take(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        Value = Math.Clamp((e.X - Left0) / Math.Max(1, Right0 - Left0), 0, 1);
+        Invalidate(); Moved?.Invoke();
+    }
+    protected override void OnMouseDown(MouseEventArgs e) { Take(e); base.OnMouseDown(e); }
+    protected override void OnMouseMove(MouseEventArgs e) { Take(e); base.OnMouseMove(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { Released?.Invoke(); base.OnMouseUp(e); }
+
+    static readonly Font icons = new("Segoe MDL2 Assets", 11f);
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var t = Skin.Theme; var g = e.Graphics; float s = S, y = Height / 2f;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAlias;
+        g.Clear(t.Bar);
+        using var ink = new SolidBrush(t.BarText);
+        using var mid = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        g.DrawString(Value < 0.01f ? "\uE74F" : "\uE767", icons, ink, new RectangleF(4 * s, 0, 28 * s, Height), mid);   // a speaker, crossed out at nothing
+        float x = Left0 + (Right0 - Left0) * Value;
+        using (var track = new Pen(t.Well, 5 * s) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(track, Left0, y, Right0, y);
+        using (var rim = new Pen(Themes.Alpha(t.BarText, 0.35f), s)) g.DrawLine(rim, Left0, y + 3 * s, Right0, y + 3 * s);
+        if (Value > 0.01f) using (var fill = new Pen(Skin.OnWell(t.Sounds), 5 * s) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(fill, Left0, y, x, y);
+        using var knob = new SolidBrush(t.ButtonText);
+        using var edge = new Pen(Color.FromArgb(150, 0, 0, 0), s);
+        g.FillEllipse(knob, x - 7 * s, y - 7 * s, 14 * s, 14 * s); g.DrawEllipse(edge, x - 7 * s, y - 7 * s, 14 * s, 14 * s);
+    }
+}
+
+/// <summary>The line between the board and the soundboard: drag it to give one of them more room.</summary>
+sealed class Divider : Splitter
+{
+    public Divider() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true); Cursor = Cursors.HSplit; }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var t = Skin.Theme; var g = e.Graphics; float s = DeviceDpi / 96f;
+        g.Clear(Themes.Blend(t.Bar, Color.Black, 0.35f));
+        using var grip = new SolidBrush(Themes.Alpha(t.BarText, 0.7f));
+        for (int i = -2; i <= 2; i++) g.FillEllipse(grip, Width / 2f + i * 7 * s - 1.5f * s, Height / 2f - 1.5f * s, 3 * s, 3 * s);
     }
 }

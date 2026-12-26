@@ -155,7 +155,7 @@ sealed class ClipForm : Form
         string says = note.Length > 0 ? note
             : path == null ? "Open a sound or video file, or drop one on this window."
             : reading ? $"Drawing the wave: {Clock(Drawn)} of {Clock(duration)}. You can choose a piece already."
-            : "Drag across the wave to choose a piece. A click plays four seconds from that spot. The wheel zooms. Only your own speakers play this.";
+            : "Drag across the wave to choose a piece. A click plays four seconds from that spot. The wheel zooms. This plays on your speakers only: if you are live, your stream hears it.";
         if (status.Text != says) status.Text = says;
         if (playClock.IsRunning && playClock.Elapsed.TotalSeconds > playLen + 0.3) StopPlaying();
         bool busy = reading || playClock.IsRunning;

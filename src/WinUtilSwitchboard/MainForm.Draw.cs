@@ -62,14 +62,16 @@ sealed partial class MainForm
         headFace = Face(t.HeadFont, t.HeadFont == t.Font ? 9f : 11f, FontStyle.Bold);
         iconFace = Face("Segoe MDL2 Assets", 11f);
         canvas.BackColor = t.Back;
-        bar.BackColor = pads.BackColor = t.Bar;
+        bar.BackColor = pads.BackColor = deckHead.BackColor = deck.BackColor = t.Bar;
         hint.ForeColor = t.BarText;
         Skin.Theme = t;
         themeButton.Text = t.Name;
-        bar.HeadFont = headFace;
-        // room on the left of the top strip for the nameplate, which is as wide as the theme's heading face makes it
+        bar.HeadFont = deckHead.HeadFont = headFace;
+        // room on the left of each strip for its nameplate, which is as wide as the theme's heading face makes it
         using (var big = new Font(headFace.FontFamily, headFace.Size * 1.25f, FontStyle.Bold))
-            bar.Padding = new Padding(Px(22 + 22 + 12) + TextRenderer.MeasureText(t.Caps ? "SWITCHBOARD" : "Switchboard", big).Width, 0, 0, 0);
+            foreach (var strip in new[] { bar, deckHead })
+                strip.Padding = new Padding(Px(22 + 22 + 12) + TextRenderer.MeasureText(t.Caps ? strip.Nameplate!.ToUpperInvariant() : strip.Nameplate, big).Width, 0, 0, 0);
+        divider.Invalidate();
         StyleButtons();
         if (save && (!headless || demo)) try { File.WriteAllText(ThemeFile, t.Name); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         canvas.Invalidate();
@@ -79,10 +81,12 @@ sealed partial class MainForm
     {
         hint.Font = face;
         hint.ForeColor = Themes.Contrast(theme.Warn, theme.Bar) >= 3 ? theme.Warn : theme.BarText;
-        bar.Font = pads.Font = face;
-        foreach (var b in bar.Controls.OfType<Button>().Concat(pads.Controls.OfType<Button>())) { b.Font = face; b.Invalidate(); }
-        bar.PerformLayout(); pads.PerformLayout();
-        bar.Invalidate(); pads.Invalidate();
+        bar.Font = pads.Font = deckHead.Font = face;
+        foreach (var strip in new[] { bar, deckHead, pads })
+        {
+            foreach (Control b in strip.Controls) { b.Font = face; b.Invalidate(); }
+            strip.PerformLayout(); strip.Invalidate();
+        }
     }
 
     void ShowThemeMenu(Button anchor)
@@ -144,7 +148,36 @@ sealed partial class MainForm
             rects[n] = new Rectangle(x[c], y[c], w, h);
             y[c] += h + gap;
         }
+        // The board is as tall as its longest column (or its lowest cable pin), plus room for the line along the bottom.
+        float lowest = board.Engine.Cables.SelectMany(c => board.Note(c)?.Pins ?? []).Where(p => p is { Length: 2 }).Select(p => p[1] * S + Px(24)).DefaultIfEmpty(0).Max();
+        boardTall = Math.Max(y.Max(), (int)lowest) + face.Height + Px(22);
+        scrollY = Math.Clamp(scrollY, 0, Math.Max(0, boardTall - canvas.Height));
+        if (scrollY != 0) foreach (var n in rects.Keys.ToArray()) { var r = rects[n]; r.Y -= scrollY; rects[n] = r; }
     }
+
+    int scrollY, boardTall;   // how far the board is scrolled down, and how tall all of it is, in pixels
+    int? thumbGrip;           // the scroll thumb is in the hand: where on it the mouse took hold
+
+    internal int ScrollY => scrollY;
+    internal void ScrollBoard(int by)
+    {
+        if (by == 0) return;
+        int before = scrollY;
+        scrollY += by;
+        LayoutNodes();   // holds it inside the board
+        if (scrollY != before) canvas.Invalidate();
+    }
+
+    /// <summary>The scroll thumb on the board's right edge, or an empty rectangle when the whole board fits.</summary>
+    internal RectangleF Thumb()
+    {
+        if (boardTall <= canvas.Height) return RectangleF.Empty;
+        float top = Px(40), track = canvas.Height - top - face.Height - Px(18), tall = Math.Max(Px(28), track * canvas.Height / boardTall);
+        return new RectangleF(canvas.Width - Px(11), top + (track - tall) * scrollY / (boardTall - canvas.Height), Px(7), tall);
+    }
+
+    /// <summary>A cable pin as saved (a share of the width, pixels at 100% from the board's top) to where it is on screen now.</summary>
+    PointF PinPoint(float[] p) => new(p[0] * canvas.Width, p[1] * S - scrollY);
 
     internal Rectangle RectOf(Node n) { LayoutNodes(); return rects[n]; }
     internal static Point OutJack(Rectangle r) => new(r.Right, r.Top + r.Height / 2);
@@ -246,6 +279,7 @@ sealed partial class MainForm
     /// <summary>What the thing under the mouse is for, in a few words, or null over nothing.</summary>
     internal string? TipAt(Point p)
     {
+        if (InBand(p)) return null;
         foreach (var (n, r) in rects)
         {
             if (n.HasOut && Near(p, OutJack(r))) return "Drag from here to another box to add a cable.";
@@ -268,7 +302,10 @@ sealed partial class MainForm
     internal Rectangle KnobRect(Rectangle r) => new(r.Left + Px(11), r.Top + Px(8), Px(38), Px(38));
     Rectangle Screen(Rectangle r) => new(r.Left + Px(56), r.Bottom - Px(19), r.Width - Px(56) - Px(38), Px(12));
     bool Near(Point a, Point b) => Math.Abs(a.X - b.X) < Px(16) && Math.Abs(a.Y - b.Y) < Px(16);
-    Node? DropTarget(Point p) => dragFrom == null ? null
+    /// <summary>Under the strip of column names (when scrolled) or the line along the bottom: what is drawn over cannot be clicked.</summary>
+    internal bool InBand(Point p) => scrollY > 0 && p.Y < Px(37) || boardTall > canvas.Height && p.Y > canvas.Height - face.Height - Px(15);
+
+    Node? DropTarget(Point p) => dragFrom == null || InBand(p) ? null
         : rects.FirstOrDefault(r => board.Engine.CanConnect(dragFrom, r.Key) && Rectangle.Inflate(r.Value, Px(16), 0).Contains(p)).Key;
 
     // ---- what is flowing where ----
@@ -380,21 +417,6 @@ sealed partial class MainForm
 
         DrawBackground(g);
 
-        using (var head = new SolidBrush(t.Heading))
-        {
-            string[] heads = ["Sources", "Pedals", "Outputs"];
-            string[] means = ["where sound comes from", "change the sound", "where sound goes"];   // the column names alone are jargon
-            int w = Px(250);
-            int[] hx = [Px(22), (canvas.Width - w) / 2, canvas.Width - w - Px(22)];
-            using var soft = new SolidBrush(Themes.Alpha(t.Heading, 0.75f));
-            for (int i = 0; i < 3; i++)
-            {
-                string name = t.Caps ? heads[i].ToUpperInvariant() : heads[i];
-                g.DrawString(name, headFace, head, hx[i], Px(34) - headFace.Height);
-                g.DrawString(means[i], face, soft, hx[i] + g.MeasureString(name, headFace).Width + Px(4), Px(34) - face.Height - S);
-            }
-        }
-
         var drop = DropTarget(mouse);
         foreach (var (n, r) in rects) DrawBody(g, n, r, n == drop);
 
@@ -421,7 +443,32 @@ sealed partial class MainForm
             g.FillEllipse(b, s.At.X - size / 2, s.At.Y - size / 2, size, size);
         }
 
+        // The column names stay put while the boxes scroll under them.
+        if (scrollY > 0) using (var band = new SolidBrush(Themes.Alpha(t.Back, 0.97f))) g.FillRectangle(band, 0, 0, canvas.Width, Px(37));
+        using (var head = new SolidBrush(t.Heading))
+        {
+            string[] heads = ["Sources", "Pedals", "Outputs"];
+            string[] means = ["where sound comes from", "change the sound", "where sound goes"];   // the column names alone are jargon
+            int w = Px(250);
+            int[] hx = [Px(22), (canvas.Width - w) / 2, canvas.Width - w - Px(22)];
+            using var soft = new SolidBrush(Themes.Alpha(t.Heading, 0.75f));
+            for (int i = 0; i < 3; i++)
+            {
+                string name = t.Caps ? heads[i].ToUpperInvariant() : heads[i];
+                g.DrawString(name, headFace, head, hx[i], Px(34) - headFace.Height);
+                g.DrawString(means[i], face, soft, hx[i] + g.MeasureString(name, headFace).Width + Px(4), Px(34) - face.Height - S);
+            }
+        }
+
         DrawLegend(g, cables.Length == 0);
+
+        if (Thumb() is { Height: > 0 } thumb)
+        {
+            // more board above or below: a thumb to drag, and the wheel does the same
+            using var shape = Skin.Rounded(thumb, thumb.Width / 2);
+            using var paint = new SolidBrush(Themes.Alpha(t.Heading, thumbGrip != null ? 0.9f : 0.5f));
+            g.FillPath(paint, shape);
+        }
     }
 
     void DrawBackground(Graphics g)
@@ -827,7 +874,7 @@ sealed partial class MainForm
     {
         var t = theme; float s = S;
         float y = canvas.Height - face.Height - Px(9), x = Px(22);
-        using (var band = new SolidBrush(Themes.Alpha(t.Back2, 0.85f))) g.FillRectangle(band, 0, y - Px(6), canvas.Width, canvas.Height - y + Px(6));
+        using (var band = new SolidBrush(Themes.Alpha(t.Back2, boardTall > canvas.Height ? 0.97f : 0.85f))) g.FillRectangle(band, 0, y - Px(6), canvas.Width, canvas.Height - y + Px(6));
         using var ink = new SolidBrush(t.Heading);
         foreach (var (name, kind) in new[] { ("voice", Sig.Voice), ("sound effects", Sig.Sounds), ("apps and PC sound", Sig.Apps), ("test tone", Sig.Tone), ("a mix", Sig.Voice | Sig.Sounds) })
         {
@@ -841,10 +888,9 @@ sealed partial class MainForm
         }
         // The strip had no room for warnings: they were cut off after one letter. They go here, where a line is free.
         string? unsaved = Board.SaveError ?? drawError ?? (hint.Text.Trim() is { Length: > 0 } warning ? warning : null);
-        // On a bare board the how-to-start line wins over a standing warning; a save or drawing error still wins over both.
-        if (empty && Board.SaveError == null && drawError == null) unsaved = null;
         string help = unsaved ?? (empty
             ? "No cables yet. Drag from the round jack on a box's right edge to another box.  F1: help."
+            : boardTall > canvas.Height ? "More boxes above or below: turn the mouse wheel.  New cable: drag from a round jack.  F1: help."
             : "New cable: drag from a round jack to another box.  Lamp: on or off.  Right-click: more.  F1: help.");
         using var helpBrush = new SolidBrush(unsaved != null && Themes.Contrast(t.Bad, t.Back2) >= 3 ? t.Bad : t.Heading);
         using var right = new StringFormat { Alignment = StringAlignment.Far, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };

@@ -81,6 +81,10 @@ sealed class Soundboard : Node
     public void Play(float[] data) { lock (voices) voices.Add((data, 0)); }
     public void StopAll() { lock (voices) voices.Clear(); }
 
+    /// <summary>The slider above the pads, 0 to 1. Squared on the way to the sound, so the middle of the slider sounds like half.</summary>
+    public volatile float Volume = 1;
+    float gain = 1;
+
     public override void Process(float[] input, float[] output)
     {
         Array.Clear(output);
@@ -94,6 +98,11 @@ sealed class Soundboard : Node
                 if (pos + n >= data.Length) voices.RemoveAt(v); else voices[v] = (data, pos + n);
             }
         }
+        // glides to a new volume over the block: a jump would click
+        float to = Volume * Volume, step = (to - gain) / output.Length;
+        if (to != 1 || gain != 1)
+            for (int i = 0; i < output.Length; i++) output[i] *= gain + step * (i + 1);
+        gain = to;
     }
 
     /// <summary>Reads a whole wav or mp3 into memory as 48 kHz stereo.</summary>

@@ -60,7 +60,7 @@ public class ClipTests
 
         string again = pc.Board.AddSound(note, 0, 1);
         Assert.AreEqual("long note 2.wav", Path.GetFileName(again), "a second cut of the same file gets its own name");
-        pc.Board.MoveSound(4, -1);
+        pc.Board.MoveSound(4, 3);
         pc.Board.RenameSound(0, "..\\..\\boing: the first");
         string[] order = pc.Board.Sounds.Select(f => Path.GetFileName(f)).ToArray();
         CollectionAssert.AreEqual(new[] { "....boing the first.wav", "2 air horn.wav", "3 sad trombone.wav", "long note 2.wav", "long note.wav" }, order);
@@ -82,7 +82,7 @@ public class ClipTests
         pc.Listen();
         Assert.IsTrue(pc.Cable.Level(500) > 0.3, $"and it plays ({pc.Cable.Level(500):0.000})");
 
-        pc.Board.MoveSound(3, -1);   // now pad 3
+        pc.Board.MoveSound(3, 2);   // now pad 3
         File.Delete(pc.Board.Sounds[2]);
         pc.Board.Soundboard.StopAll();
         pc.Board.Play(2);            // the file is gone: only what was read before can play

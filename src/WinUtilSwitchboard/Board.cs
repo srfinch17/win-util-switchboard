@@ -14,6 +14,16 @@ sealed class BoardFile
     public List<string> Muted { get; set; } = [];
     public Dictionary<string, CableNote>? Notes { get; set; }   // keyed "from id>to id"
     public List<string>? Pads { get; set; }   // the sound files in pad order; null = by name. A file not listed comes after these.
+    public Dictionary<string, PadNote>? PadNotes { get; set; }   // keyed by the sound's file name
+    public int? PadsHeight { get; set; }   // how tall the person made the soundboard half, in pixels at 100% scaling
+    public float? PadsVolume { get; set; }  // the slider above the pads, 0 to 1; null = full
+}
+
+/// <summary>What a person chose for one pad. Null means "as it comes": the picture guessed from the name, the key from its place.</summary>
+sealed class PadNote
+{
+    public string? Icon { get; set; }   // one emoji
+    public string? Key { get; set; }    // "Ctrl+Alt+F5"
 }
 
 /// <summary>What a person added to one cable: a name on its tag, its own look, and the pins it is routed through.</summary>
@@ -58,6 +68,7 @@ sealed class Board : IDisposable
     {
         Dir = dir; this.live = live;
         Directory.CreateDirectory(dir);
+        bool fresh = !File.Exists(FilePath);
         try { SavedText = Patiently(() => File.ReadAllText(FilePath)); file = JsonSerializer.Deserialize<BoardFile>(SavedText) ?? new(); }
         catch (Exception e) when (e is IOException or JsonException)
         {
@@ -104,6 +115,7 @@ sealed class Board : IDisposable
         foreach (var d in found.Where(d => !d.HasOut)) Engine.Add(d);
         Engine.Add(Recorder = new Recorder(Path.Combine(dir, "recordings")));
 
+        Soundboard.Volume = PadsVolume;
         foreach (var n in Engine.Nodes)
         {
             if (file.Knobs.TryGetValue(n.Id, out float v)) n.Value = Math.Clamp(v, 0, 1);
@@ -111,9 +123,116 @@ sealed class Board : IDisposable
         }
         foreach (var pair in file.Cables)
             if (pair.Length == 2 && ById(pair[0]) is { } from && ById(pair[1]) is { } to) Engine.Connect(from, to);
+        // A brand new board on a real PC: the pads are plugged into the speakers, so the first click makes a sound.
+        if (fresh && live && devices == null) HearPads();
         Refresh();
         if (live) Engine.Start();
     }
+
+    /// <summary>The speakers or headset this PC plays on (never a virtual cable), or null.</summary>
+    public Node? Speakers()
+    {
+        string? id = null;
+        if (live || Engine.Nodes.Any(n => n is DeviceSink))
+            try { using var e = new MMDeviceEnumerator(); using var d = e.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia); id = "out:" + d.ID; }
+            catch (Exception) { }   // no speakers at all
+        bool Real(Node n) => n.Id.StartsWith("out:") && !n.Title.Contains("cable", StringComparison.OrdinalIgnoreCase);
+        return Engine.Nodes.FirstOrDefault(n => n.Id == id && Real(n)) ?? Engine.Nodes.FirstOrDefault(Real);
+    }
+
+    /// <summary>Plugs the soundboard into the speakers (and switches both on). False when there are no speakers.</summary>
+    public bool HearPads()
+    {
+        if (Speakers() is not { } to) return false;
+        SetMuted(Soundboard, false); SetMuted(to, false);
+        if (!Engine.Cables.Any(c => c.From == Soundboard && c.To == to)) Connect(Soundboard, to);
+        return true;
+    }
+
+    /// <summary>The box games and voice chat hear as a microphone (VB-CABLE's "CABLE Input"), or null when no virtual cable is installed.</summary>
+    public Node? VirtualCable => Engine.Nodes.FirstOrDefault(n => n.Id.StartsWith("out:") && n.Title.Contains("cable", StringComparison.OrdinalIgnoreCase) && !n.Title.Contains("16"))
+        ?? Engine.Nodes.FirstOrDefault(n => n.Id.StartsWith("out:") && n.Title.Contains("cable", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The microphone Windows itself uses for calls (never the virtual cable's own end), or null when the PC has none.</summary>
+    public Node? Microphone()
+    {
+        string? id = null;
+        if (live || Engine.Nodes.Any(n => n is MicSource))
+            try { using var e = new MMDeviceEnumerator(); using var d = e.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications); id = "mic:" + d.ID; }
+            catch (Exception) { }   // no microphone at all
+        bool Real(Node n) => n.Id.StartsWith("mic:") && !n.Title.Contains("cable", StringComparison.OrdinalIgnoreCase);
+        // Not "the first in the list": that can be Stereo Mix, which would send every sound on the PC to her friends.
+        return Engine.Nodes.FirstOrDefault(n => n.Id == id && Real(n))
+            ?? Engine.Nodes.FirstOrDefault(n => Real(n) && !n.Title.Contains("mix", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// The usual voice-chat patch: the pads and the microphone into the virtual cable, the pads into the speakers too.
+    /// False when there is no virtual cable. "mic" is the microphone that now reaches the cable, or null when none was found.
+    /// </summary>
+    public bool PlugVoiceChat(out Node? mic)
+    {
+        mic = null;
+        if (VirtualCable is not { } cable) return false;
+        SetMuted(cable, false);
+        mic = PluggedMics.FirstOrDefault(m => Ends(m).Contains(cable)) ?? Microphone();
+        if (mic != null) SetMuted(mic, false);
+        foreach (var from in new Node?[] { Soundboard, mic })
+            if (from != null && !Ends(from).Contains(cable)) Connect(from, cable);
+        HearPads();
+        return true;
+    }
+
+    /// <summary>
+    /// The speaker the pads play on although Windows now plays on another (a headset was plugged in since), or null.
+    /// Null too when the pads reach the current speakers, or reach no speaker at all.
+    /// </summary>
+    public Node? PadsOnOldSpeaker()
+    {
+        if (Speakers() is not { } now || Ends(Soundboard).Contains(now)) return null;
+        return Engine.Cables.Where(c => c.From == Soundboard && c.To.Id.StartsWith("out:") && !c.To.Title.Contains("cable", StringComparison.OrdinalIgnoreCase)).Select(c => c.To).FirstOrDefault();
+    }
+
+    /// <summary>Takes the pads' cable out of the speaker Windows no longer plays on and plugs it into the one it does.</summary>
+    public void MovePadsToSpeakers()
+    {
+        if (PadsOnOldSpeaker() is not { } old) return;
+        foreach (var c in Engine.Cables.Where(c => c.From == Soundboard && c.To == old)) Disconnect(c);
+        HearPads();
+    }
+
+    /// <summary>Nothing but the pads is plugged in and no pad is playing: reading the devices again would interrupt nobody.</summary>
+    public bool Quiet => !Recording && Soundboard.Peak < 0.001f && Engine.Cables.All(c => c.From == Soundboard);
+
+    public float PadsVolume { get => Math.Clamp(file.PadsVolume ?? 1, 0, 1); set { file.PadsVolume = Math.Clamp(value, 0, 1); Soundboard.Volume = PadsVolume; } }
+    public void SavePadsVolume() => Save();
+
+    /// <summary>Every output a box's sound reaches, through any pedals on the way.</summary>
+    List<Node> Ends(Node n)
+    {
+        var seen = new HashSet<Node> { n }; var todo = new Queue<Node>([n]);
+        while (todo.TryDequeue(out var at))
+            foreach (var c in Engine.Cables) if (c.From == at && seen.Add(c.To)) todo.Enqueue(c.To);
+        return [.. seen.Where(x => !x.HasOut)];
+    }
+
+    /// <summary>A recording is running: nothing should restart the board under it.</summary>
+    public bool Recording => Engine.Cables.Any(c => c.To == Recorder);
+
+    /// <summary>Windows now has other microphones or outputs than the boxes on this board.</summary>
+    public bool DevicesChanged()
+    {
+        try
+        {
+            using var e = new MMDeviceEnumerator();
+            var now = e.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active).Select(d => "mic:" + d.ID)
+                .Concat(e.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active).Select(d => "out:" + d.ID)).ToHashSet();
+            return !now.SetEquals(Engine.Nodes.Where(n => n.Id.StartsWith("mic:") || n.Id.StartsWith("out:")).Select(n => n.Id));
+        }
+        catch (Exception) { return false; }   // the audio service is not answering: leave the board as it is
+    }
+
+    public int? PadsHeight { get => file.PadsHeight; set { if (file.PadsHeight != value) { file.PadsHeight = value; Save(); } } }
 
     Node? ById(string id) => Engine.Nodes.FirstOrDefault(n => n.Id == id);
 
@@ -254,6 +373,8 @@ sealed class Board : IDisposable
         var placed = (file.Pads ?? []).Where(n => n != null).Select(n => files.FirstOrDefault(f => Path.GetFileName(f).Equals(n, StringComparison.OrdinalIgnoreCase)))
             .OfType<string>().Distinct().ToList();
         Sounds = [.. placed, .. files.Except(placed)];
+        // What was chosen for a sound that is gone goes with it.
+        if (file.PadNotes != null) foreach (string k in file.PadNotes.Keys.Where(k => file.PadNotes[k] == null || !Sounds.Any(f => Path.GetFileName(f) == k)).ToArray()) file.PadNotes.Remove(k);
         foreach (string gone in loaded.Keys.Except(Sounds).ToArray()) loaded.Remove(gone);   // the rest stay read: moving a pad must not make the next press slow
     }
 
@@ -278,14 +399,29 @@ sealed class Board : IDisposable
         return path;
     }
 
-    /// <summary>Swaps a pad with its neighbour: by -1 moves it one to the left, +1 one to the right.</summary>
-    public void MoveSound(int index, int by)
+    /// <summary>Takes a pad out of its place and puts it where another one is; the pads between shuffle along.</summary>
+    public void MoveSound(int from, int to)
     {
-        int to = index + by;
-        if (index < 0 || index >= Sounds.Length || to < 0 || to >= Sounds.Length) return;
-        var order = Sounds.ToArray();
-        (order[index], order[to]) = (order[to], order[index]);
+        if (from < 0 || from >= Sounds.Length || to < 0 || to >= Sounds.Length || from == to) return;
+        var order = Sounds.ToList();
+        string moved = order[from];
+        order.RemoveAt(from); order.Insert(to, moved);
         SetPads(order);
+    }
+
+    public PadNote? PadNoteOf(int index) => index >= 0 && index < Sounds.Length ? file.PadNotes?.GetValueOrDefault(Path.GetFileName(Sounds[index])) : null;
+
+    /// <summary>The picture and the key a person chose for a pad. Null for either means "as it comes".</summary>
+    public void SetPadNote(int index, string? icon, string? key)
+    {
+        if (index < 0 || index >= Sounds.Length) return;
+        string name = Path.GetFileName(Sounds[index]);
+        file.PadNotes ??= [];
+        if (string.IsNullOrWhiteSpace(icon)) icon = null;
+        if (string.IsNullOrWhiteSpace(key)) key = null;
+        if (icon == null && key == null) file.PadNotes.Remove(name);
+        else file.PadNotes[name] = new PadNote { Icon = icon is { Length: > 8 } ? icon[..8] : icon, Key = key is { Length: > 40 } ? key[..40] : key };
+        Save();
     }
 
     public void RenameSound(int index, string name)
@@ -297,6 +433,8 @@ sealed class Board : IDisposable
         string to = same.Equals(order[index], StringComparison.OrdinalIgnoreCase) ? same : Clips.FreeName(SoundsDir, name, ext);
         if (to == order[index]) return;
         File.Move(order[index], to);
+        // its picture and its key follow the file to its new name
+        if (file.PadNotes != null && file.PadNotes.Remove(Path.GetFileName(order[index]), out var note)) file.PadNotes[Path.GetFileName(to)] = note;
         order[index] = to;
         SetPads(order);
     }

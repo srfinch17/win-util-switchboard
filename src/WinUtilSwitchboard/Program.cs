@@ -19,19 +19,48 @@ static class Program
                                         make a new pad from a sound or video file; with two numbers, only that stretch (seconds)
           --mute <box>, --unmute <box>  flip the switch on a box (a pedal that is off passes sound straight through)
           --quit                        close the running switchboard, tray icon included
+          --install                     copy this program into your user folder and add it to the Start Menu, without asking
+          --uninstall                   remove it again (asks first)
           --demo                        a window of made-up devices, to look at the themes
           --run <seconds> [--play <n>]  run the saved board with no window (and press sound button n), then print how loud each box got (0 to 1)
         The switches change the saved board. An open window notices within a second or two.
         When run from PowerShell, add "| Out-String" to see the output.
         """;
 
-    static readonly string SignalName = "win-util-switchboard " + Board.DefaultDir.Replace('\\', '/');
+    internal static readonly string SignalName = "win-util-switchboard " + Board.DefaultDir.Replace('\\', '/');
 
     [STAThread]
     static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] is "--install" or "--uninstall")
+        {
+            ApplicationConfiguration.Initialize();
+            try
+            {
+                if (args[0] == "--uninstall") { Install.Remove(); return 0; }
+                Install.Run();
+                Console.WriteLine($"Installed version {Install.Version} to {Install.Dir}. It is in the Start Menu as 'Switchboard'.");
+                return 0;
+            }
+            catch (Exception e) { Console.WriteLine("Error: " + e.Message); MessageBox.Show(e.Message, "Switchboard"); return 1; }
+        }
         if (args.Length == 0)
         {
+            if (Install.Loose)
+            {
+                // The downloaded file, opened from wherever it landed: offer to install it, once, before anything else.
+                ApplicationConfiguration.Initialize();
+                bool? install = Install.Offer();
+                if (install == null) return 0;
+                if (install == true)
+                    try
+                    {
+                        Install.Run();
+                        System.Diagnostics.Process.Start(Install.Exe);
+                        return 0;
+                    }
+                    catch (Exception e) { MessageBox.Show("Switchboard could not be installed (" + e.Message + "). It will run from here for now.", "Switchboard"); }
+            }
             // One window per board: a second start only brings the first one back from the tray.
             using var mutex = new Mutex(true, SignalName, out bool first);
             using var wake = new EventWaitHandle(false, EventResetMode.AutoReset, SignalName + " show");
