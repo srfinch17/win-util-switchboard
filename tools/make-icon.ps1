@@ -6,13 +6,11 @@ param([string]$Preview)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
-# A left-to-right sweep from one colour to the other that holds each colour pure over the outer quarters.
-function New-Sweep($rect, $from, $to) {
-    $brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush $rect, $from, $to, 0.0
-    $blend = New-Object System.Drawing.Drawing2D.ColorBlend 4
-    $blend.Colors = $from, $from, $to, $to; $blend.Positions = 0.0, 0.3, 0.7, 1.0
-    $brush.InterpolationColors = $blend
-    return $brush
+function New-Round($x, $y, $w, $h, $r) {
+    $d = 2 * $r; $p = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $p.AddArc($x, $y, $d, $d, 180, 90); $p.AddArc($x + $w - $d, $y, $d, $d, 270, 90)
+    $p.AddArc($x + $w - $d, $y + $h - $d, $d, $d, 0, 90); $p.AddArc($x, $y + $h - $d, $d, $d, 90, 90); $p.CloseFigure()
+    return $p
 }
 
 function New-Picture([int]$n) {
@@ -21,48 +19,56 @@ function New-Picture([int]$n) {
     $g.SmoothingMode = 'AntiAlias'; $g.PixelOffsetMode = 'HighQuality'
     $u = $n / 64.0   # the picture is designed on a 64 by 64 grid
     $small = $n -le 24
+    $rgb = { param($hex) [System.Drawing.Color]::FromArgb(($hex -shr 16) -band 255, ($hex -shr 8) -band 255, $hex -band 255) }
 
-    # the box: a dark rounded tile with a lit top edge
-    $pad = if ($small) { 0.5 } else { 2 * $u }; $side = $n - 2 * $pad; $d = 2 * 13 * $u
-    $tile = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $tile.AddArc($pad, $pad, $d, $d, 180, 90); $tile.AddArc($pad + $side - $d, $pad, $d, $d, 270, 90)
-    $tile.AddArc($pad + $side - $d, $pad + $side - $d, $d, $d, 0, 90); $tile.AddArc($pad, $pad + $side - $d, $d, $d, 90, 90); $tile.CloseFigure()
+    # the case: a dark rounded tile, a little purple at the top like a stage at night
+    $pad = if ($small) { 0.5 } else { 2 * $u }; $side = $n - 2 * $pad
+    $tile = New-Round $pad $pad $side $side (13 * $u)
     $all = New-Object System.Drawing.RectangleF 0, 0, $n, $n
-    $wash = New-Object System.Drawing.Drawing2D.LinearGradientBrush $all, ([System.Drawing.Color]::FromArgb(0x2E, 0x33, 0x40)), ([System.Drawing.Color]::FromArgb(0x10, 0x12, 0x18)), 90.0
+    $wash = New-Object System.Drawing.Drawing2D.LinearGradientBrush $all, (& $rgb 0x3A2F5C), (& $rgb 0x0E1018), 90.0
     $g.FillPath($wash, $tile)
-    $edge = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(0x5A, 0x61, 0x70)), ([Math]::Max(1, 1.5 * $u))
+    $edge = New-Object System.Drawing.Pen (& $rgb 0x6A6390), ([Math]::Max(1, 1.5 * $u))
     $g.DrawPath($edge, $tile)
 
-    # two jacks and the cable that droops between them, blue where the voice goes in, orange where it comes out
-    # (one jack sits lower than the other: side by side at one height, the two of them and the cable made a face)
-    $ax = 16 * $u; $ay = 17 * $u; $bx = 48 * $u; $by = 33 * $u
-    $cable = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $cable.AddBezier($ax, $ay, $ax - 1 * $u, 58 * $u, $bx - 14 * $u, 66 * $u, $bx, $by)
-    $blue = [System.Drawing.Color]::FromArgb(0x56, 0xCC, 0xF2); $orange = [System.Drawing.Color]::FromArgb(0xF2, 0x99, 0x4A)
-    $span = New-Object System.Drawing.RectangleF ($ax - 14 * $u), 0, ($bx - $ax + 28 * $u), $n   # wider than the cable: past its ends the colours would start over
-    $thick = if ($small) { 9 * $u } else { 6.5 * $u }
-    if (-not $small) {
-        foreach ($halo in @(@(18, 12), @(15, 14), @(12, 18), @(9.5, 24))) {
-            $soft = New-Sweep $span ([System.Drawing.Color]::FromArgb($halo[1], $blue)) ([System.Drawing.Color]::FromArgb($halo[1], $orange))
-            $pen = New-Object System.Drawing.Pen $soft, ($halo[0] * $u); $pen.StartCap = 'Round'; $pen.EndCap = 'Round'
-            $g.DrawPath($pen, $cable); $pen.Dispose(); $soft.Dispose()
+    # four pads, the four colours a sound can have on the board. The orange one is being played: it glows.
+    $box = if ($small) { 23 * $u } else { 21 * $u }; $gap = if ($small) { 4 * $u } else { 5 * $u }
+    $x0 = ($n - 2 * $box - $gap) / 2; $corner = if ($small) { 3 * $u } else { 5.5 * $u }
+    $pads = @(@(0, 0, 0x56CCF2, $false), @(1, 0, 0xB388F5, $false), @(0, 1, 0x6FCF97, $false), @(1, 1, 0xFFA23E, $true))
+    $g.SetClip($tile)   # the glow stays inside the case
+    foreach ($p in $pads) {
+        $x = $x0 + $p[0] * ($box + $gap); $y = $x0 + $p[1] * ($box + $gap); $c = & $rgb $p[2]
+        if ($p[3] -and -not $small) {
+            foreach ($halo in @(@(9, 16), @(6, 26), @(3.5, 42))) {
+                $soft = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb($halo[1], $c))
+                $grow = $halo[0] * $u; $shape = New-Round ($x - $grow) ($y - $grow) ($box + 2 * $grow) ($box + 2 * $grow) ($corner + $grow)
+                $g.FillPath($soft, $shape); $soft.Dispose(); $shape.Dispose()
+            }
         }
-    }
-    $paint = New-Sweep $span $blue $orange
-    $pen = New-Object System.Drawing.Pen $paint, $thick; $pen.StartCap = 'Round'; $pen.EndCap = 'Round'
-    $g.DrawPath($pen, $cable)
-    if (-not $small) {
-        $shine = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(150, 255, 255, 255)), (1.6 * $u); $shine.StartCap = 'Round'; $shine.EndCap = 'Round'
-        $g.DrawPath($shine, $cable)
-    }
-    $ringR = if ($small) { 8.5 * $u } else { 7.5 * $u }; $holeR = 3.6 * $u
-    foreach ($jack in @(@($ax, $ay), @($bx, $by))) {
-        $ring = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(0xE4, 0xE8, 0xF0))
-        $g.FillEllipse($ring, $jack[0] - $ringR, $jack[1] - $ringR, 2 * $ringR, 2 * $ringR)
+        $shape = New-Round $x $y $box $box $corner
+        $r = New-Object System.Drawing.RectangleF $x, ($y - 1), $box, ($box + 2)
+        $dim = if ($p[3]) { 1.0 } else { 0.72 }   # the three at rest are a little darker, so the played one wins
+        $top = [System.Drawing.Color]::FromArgb([int]($c.R * $dim), [int]($c.G * $dim), [int]($c.B * $dim))
+        $low = [System.Drawing.Color]::FromArgb([int]($c.R * $dim * 0.62), [int]($c.G * $dim * 0.62), [int]($c.B * $dim * 0.62))
+        $fill = New-Object System.Drawing.Drawing2D.LinearGradientBrush $r, $top, $low, 90.0
+        $g.FillPath($fill, $shape); $fill.Dispose()
         if (-not $small) {
-            $hole = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(0x10, 0x12, 0x18))
-            $g.FillEllipse($hole, $jack[0] - $holeR, $jack[1] - $holeR, 2 * $holeR, 2 * $holeR)
+            # a line of light along the top of each pad: rubber catching the lamp
+            $shine = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb($(if ($p[3]) { 190 } else { 90 }), 255, 255, 255)), (1.6 * $u)
+            $shine.StartCap = 'Round'; $shine.EndCap = 'Round'
+            $g.DrawLine($shine, $x + $corner, $y + 2.6 * $u, $x + $box - $corner, $y + 2.6 * $u); $shine.Dispose()
         }
+        $shape.Dispose()
+    }
+
+    $g.ResetClip()
+    if ($n -ge 32) {
+        # the sound leaving the played pad: three bars of a wave, cut out of it in the dark of the case
+        $x = $x0 + $box + $gap; $y = $x0 + $box + $gap; $ink = New-Object System.Drawing.Pen (& $rgb 0x2A1606), (2.8 * $u)
+        $ink.StartCap = 'Round'; $ink.EndCap = 'Round'; $mid = $y + $box / 2 + 0.8 * $u
+        foreach ($bar in @(@(0.27, 3.2), @(0.5, 6.2), @(0.73, 4.2))) {
+            $bx = $x + $box * $bar[0]; $g.DrawLine($ink, $bx, $mid - $bar[1] * $u, $bx, $mid + $bar[1] * $u)
+        }
+        $ink.Dispose()
     }
     $g.Dispose()
     return $bmp
